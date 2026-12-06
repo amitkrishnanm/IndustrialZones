@@ -18,3 +18,6 @@ Alongside vanilla Industrial zoning, the **Zones → Industrial** menu gains:
    dotnet build IndustrialZones.csproj -c Release
    ```
    The build deploys `IndustrialZones.dll` and `Icons/*.svg` to the local CS2 `Mods/IndustrialZones` directory.
+
+## License
+This project is **All Rights Reserved** (source-available for personal local builds and GitHub contributions only; no commercial use, redistribution, or patent grant). See [LICENSE.md](LICENSE.md) for details.

@@ -1,6 +1,6 @@
 # Industrial Zones
 
-A lightweight *Cities: Skylines II* mod that separates **Manufacturing** and **Warehouses** and adds **specialized sector manufacturing zones** directly inside the native **Zones → Industrial** toolbar—with zero extra custom UI windows and zero external mod dependencies.
+A lightweight *Cities: Skylines II* mod that separates **Manufacturing** and **Warehouses** and adds **specialized sector manufacturing zones** directly inside the native **Zones → Industrial** toolbar—with zero extra custom UI windows, zero external mod dependencies, and **100% save compatibility (safe to uninstall anytime)**.
 
 ## Zones Added
 Alongside vanilla Industrial zoning, the **Zones → Industrial** menu gains:

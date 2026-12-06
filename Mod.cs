@@ -40,6 +40,10 @@ namespace IndustrialZones
             ModLocalization.RegisterBaseZones();
 
             updateSystem.UpdateBefore<IndustrialZoneRegistrationSystem, PrefabInitializeSystem>(SystemUpdatePhase.PrefabUpdate);
+            updateSystem.UpdateBefore<IndustrialZonePaintSystem, Game.Zones.CellCheckSystem>(SystemUpdatePhase.Modification5);
+            updateSystem.UpdateBefore<IndustrialBuildingSpawnSystem, Game.Tools.GenerateObjectsSystem>(SystemUpdatePhase.Modification1);
+            updateSystem.UpdateBefore<IndustrialBuildingCheckSystem, Game.Buildings.ZoneCheckSystem>(SystemUpdatePhase.ModificationEnd);
+            updateSystem.UpdateBefore<IndustrialSectorEnforcementSystem, Game.Simulation.PropertyProcessingSystem>(SystemUpdatePhase.GameSimulation);
 
             log.Info("IndustrialZones loaded.");
         }

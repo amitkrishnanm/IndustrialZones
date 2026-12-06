@@ -1,0 +1,1153 @@
+using System;
+using System.Collections.Generic;
+using Colossal.Collections;
+using Colossal.Entities;
+using Colossal.Mathematics;
+using Colossal.Serialization.Entities;
+using Game;
+using Game.Areas;
+using Game.Buildings;
+using Game.City;
+using Game.Common;
+using Game.Companies;
+using Game.Economy;
+using Game.Net;
+using Game.Objects;
+using Game.Prefabs;
+using Game.Simulation;
+using Game.Tools;
+using Game.Zones;
+using Unity.Collections;
+using Unity.Entities;
+using Unity.Jobs;
+using Unity.Mathematics;
+
+namespace IndustrialZones
+{
+    /// <summary>
+    /// Stores the specialization sector ID (1..6) per cell on a vanilla <see cref="Block"/>.
+    /// Safely skipped by CS2 deserialization if the mod is uninstalled.
+    /// </summary>
+    public struct IndustrialSectorCell : IBufferElementData, ISerializable
+    {
+        public byte m_SectorId;
+
+        public void Serialize<TWriter>(TWriter writer) where TWriter : IWriter
+        {
+            writer.Write(m_SectorId);
+        }
+
+        public void Deserialize<TReader>(TReader reader) where TReader : IReader
+        {
+            reader.Read(out m_SectorId);
+        }
+    }
+
+    /// <summary>
+    /// Tracks the enforced industrial sector ID (1..6) for a vanilla spawnable industrial building.
+    /// Safely skipped by CS2 deserialization if the mod is uninstalled.
+    /// </summary>
+    public struct IndustrialBuildingSector : IComponentData, ISerializable
+    {
+        public byte m_SectorId;
+
+        public void Serialize<TWriter>(TWriter writer) where TWriter : IWriter
+        {
+            writer.Write(m_SectorId);
+        }
+
+        public void Deserialize<TReader>(TReader reader) where TReader : IReader
+        {
+            reader.Read(out m_SectorId);
+        }
+    }
+
+    internal struct PendingBuildingSpawn
+    {
+        public Entity BuildingPrefab;
+        public Transform Transform;
+        public int RandomSeed;
+    }
+
+    internal static class PendingBuildingSpawnQueue
+    {
+        public static readonly List<PendingBuildingSpawn> Items = new List<PendingBuildingSpawn>();
+    }
+
+    /// <summary>
+    /// Intercepts custom industrial zone paints on real blocks before <see cref="CellCheckSystem"/> runs,
+    /// records the specialization sector ID per cell in <see cref="IndustrialSectorCell"/>, and immediately
+    /// converts the underlying <see cref="Cell.m_Zone"/> and <see cref="VacantLot.m_Type"/> to vanilla Industrial.
+    /// </summary>
+    public partial class IndustrialZonePaintSystem : GameSystemBase
+    {
+        private IndustrialZoneRegistrationSystem _regSystem;
+        private EntityQuery _blockQuery;
+
+        protected override void OnCreate()
+        {
+            base.OnCreate();
+            _regSystem = World.GetOrCreateSystemManaged<IndustrialZoneRegistrationSystem>();
+            _blockQuery = GetEntityQuery(new EntityQueryDesc
+            {
+                All = new[]
+                {
+                    ComponentType.ReadOnly<Block>(),
+                    ComponentType.ReadWrite<Cell>()
+                },
+                Any = new[]
+                {
+                    ComponentType.ReadOnly<Updated>(),
+                    ComponentType.ReadOnly<Created>()
+                },
+                None = new[]
+                {
+                    ComponentType.ReadOnly<Deleted>(),
+                    ComponentType.ReadOnly<Temp>()
+                }
+            });
+            RequireForUpdate(_blockQuery);
+        }
+
+        protected override void OnUpdate()
+        {
+            if (_regSystem == null || _regSystem.VanillaIndustrialZoneEntity == Entity.Null)
+            {
+                return;
+            }
+
+            ZoneType vanillaZoneType = _regSystem.VanillaIndustrialZoneType;
+            using NativeArray<Entity> blocks = _blockQuery.ToEntityArray(Allocator.Temp);
+            for (int i = 0; i < blocks.Length; i++)
+            {
+                Entity blockEntity = blocks[i];
+                DynamicBuffer<Cell> cells = EntityManager.GetBuffer<Cell>(blockEntity);
+                bool hasCustomCell = false;
+                for (int c = 0; c < cells.Length; c++)
+                {
+                    if (_regSystem.TryGetSectorId(cells[c].m_Zone, out _))
+                    {
+                        hasCustomCell = true;
+                        break;
+                    }
+                }
+
+                bool hasSectorBuffer = EntityManager.HasBuffer<IndustrialSectorCell>(blockEntity);
+                if (!hasCustomCell && !hasSectorBuffer)
+                {
+                    continue;
+                }
+
+                DynamicBuffer<IndustrialSectorCell> sectorCells = hasSectorBuffer
+                    ? EntityManager.GetBuffer<IndustrialSectorCell>(blockEntity)
+                    : EntityManager.AddBuffer<IndustrialSectorCell>(blockEntity);
+
+                // Adding the buffer may invalidate our earlier buffer handle on structural change.
+                if (!hasSectorBuffer)
+                {
+                    cells = EntityManager.GetBuffer<Cell>(blockEntity);
+                }
+
+                if (sectorCells.Length != cells.Length)
+                {
+                    int prevLen = sectorCells.Length;
+                    sectorCells.ResizeUninitialized(cells.Length);
+                    for (int k = prevLen; k < cells.Length; k++)
+                    {
+                        sectorCells[k] = default;
+                    }
+                }
+
+                for (int c = 0; c < cells.Length; c++)
+                {
+                    Cell cell = cells[c];
+                    if (_regSystem.TryGetSectorId(cell.m_Zone, out byte sectorId))
+                    {
+                        sectorCells[c] = new IndustrialSectorCell { m_SectorId = sectorId };
+                        cell.m_Zone = vanillaZoneType;
+                        cells[c] = cell;
+                    }
+                    else if (!cell.m_Zone.Equals(vanillaZoneType))
+                    {
+                        sectorCells[c] = default;
+                    }
+                }
+
+                if (EntityManager.HasBuffer<VacantLot>(blockEntity))
+                {
+                    DynamicBuffer<VacantLot> vacantLots = EntityManager.GetBuffer<VacantLot>(blockEntity);
+                    for (int v = 0; v < vacantLots.Length; v++)
+                    {
+                        VacantLot lot = vacantLots[v];
+                        if (_regSystem.TryGetSectorId(lot.m_Type, out _))
+                        {
+                            lot.m_Type = vanillaZoneType;
+                            vacantLots[v] = lot;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Spawns queued replacement vanilla industrial buildings right before <see cref="GenerateObjectsSystem"/>
+    /// in <see cref="SystemUpdatePhase.Modification1"/> so definition entities follow the standard same-frame cleanup.
+    /// </summary>
+    public partial class IndustrialBuildingSpawnSystem : GameSystemBase
+    {
+        private EntityArchetype _definitionArchetype;
+        private CityConfigurationSystem _cityConfigSystem;
+        private TerrainSystem _terrainSystem;
+        private EntityQuery _buildingConfigQuery;
+
+        protected override void OnCreate()
+        {
+            base.OnCreate();
+            _definitionArchetype = EntityManager.CreateArchetype(
+                ComponentType.ReadWrite<CreationDefinition>(),
+                ComponentType.ReadWrite<ObjectDefinition>(),
+                ComponentType.ReadWrite<Updated>(),
+                ComponentType.ReadWrite<Deleted>());
+            _cityConfigSystem = World.GetOrCreateSystemManaged<CityConfigurationSystem>();
+            _terrainSystem = World.GetOrCreateSystemManaged<TerrainSystem>();
+            _buildingConfigQuery = GetEntityQuery(ComponentType.ReadOnly<BuildingConfigurationData>());
+        }
+
+        protected override void OnUpdate()
+        {
+            if (PendingBuildingSpawnQueue.Items.Count == 0)
+            {
+                return;
+            }
+
+            BuildingConfigurationData buildingConfig = _buildingConfigQuery.IsEmptyIgnoreFilter
+                ? default
+                : _buildingConfigQuery.GetSingleton<BuildingConfigurationData>();
+
+            bool leftHandTraffic = _cityConfigSystem != null && _cityConfigSystem.leftHandTraffic;
+            TerrainHeightData terrainHeightData = _terrainSystem != null ? _terrainSystem.GetHeightData() : default;
+            bool hasTerrain = _terrainSystem != null && terrainHeightData.isCreated;
+
+            for (int i = 0; i < PendingBuildingSpawnQueue.Items.Count; i++)
+            {
+                PendingBuildingSpawn pending = PendingBuildingSpawnQueue.Items[i];
+                if (!EntityManager.Exists(pending.BuildingPrefab) ||
+                    !EntityManager.HasComponent<BuildingData>(pending.BuildingPrefab))
+                {
+                    continue;
+                }
+
+                SpawnBuildingDefinition(pending, buildingConfig, leftHandTraffic, hasTerrain, ref terrainHeightData);
+            }
+
+            PendingBuildingSpawnQueue.Items.Clear();
+        }
+
+        private void SpawnBuildingDefinition(
+            PendingBuildingSpawn pending,
+            BuildingConfigurationData buildingConfig,
+            bool leftHandTraffic,
+            bool hasTerrain,
+            ref TerrainHeightData terrainHeightData)
+        {
+            Entity prefab = pending.BuildingPrefab;
+            BuildingData prefabBuildingData = EntityManager.GetComponentData<BuildingData>(prefab);
+            PlaceableObjectData placeableData = EntityManager.HasComponent<PlaceableObjectData>(prefab)
+                ? EntityManager.GetComponentData<PlaceableObjectData>(prefab)
+                : default;
+
+            Transform transform = pending.Transform;
+            if (hasTerrain)
+            {
+                float3 frontPos = BuildingUtils.CalculateFrontPosition(transform, prefabBuildingData.m_LotSize.y);
+                transform.m_Position.y = TerrainUtils.SampleHeight(ref terrainHeightData, frontPos);
+                if ((placeableData.m_Flags & (Game.Objects.PlacementFlags.Shoreline | Game.Objects.PlacementFlags.Floating)) == 0)
+                {
+                    transform.m_Position.y += placeableData.m_PlacementOffset.y;
+                }
+            }
+
+            uint seed = pending.RandomSeed != 0 ? (uint)pending.RandomSeed : (uint)(prefab.Index + 12345);
+            Unity.Mathematics.Random random = Unity.Mathematics.Random.CreateFromIndex(seed);
+
+            Entity defEntity = EntityManager.CreateEntity(_definitionArchetype);
+            EntityManager.SetComponentData(defEntity, new CreationDefinition
+            {
+                m_Prefab = prefab,
+                m_Flags = CreationFlags.Permanent | CreationFlags.Construction,
+                m_RandomSeed = random.NextInt()
+            });
+            EntityManager.SetComponentData(defEntity, new ObjectDefinition
+            {
+                m_ParentMesh = -1,
+                m_Position = transform.m_Position,
+                m_Rotation = transform.m_Rotation,
+                m_LocalPosition = transform.m_Position,
+                m_LocalRotation = transform.m_Rotation,
+                m_Probability = 100,
+                m_PrefabSubIndex = -1,
+                m_Scale = new float3(1f, 1f, 1f)
+            });
+
+            OwnerDefinition ownerDef = new OwnerDefinition
+            {
+                m_Prefab = prefab,
+                m_Position = transform.m_Position,
+                m_Rotation = transform.m_Rotation
+            };
+
+            if (EntityManager.HasBuffer<Game.Prefabs.SubArea>(prefab) &&
+                EntityManager.HasBuffer<SubAreaNode>(prefab))
+            {
+                SpawnSubAreas(ownerDef, prefab, prefabBuildingData, buildingConfig, ref random);
+            }
+
+            if (EntityManager.HasBuffer<Game.Prefabs.SubNet>(prefab))
+            {
+                SpawnSubNets(ownerDef, prefab, leftHandTraffic);
+            }
+        }
+
+        private void SpawnSubAreas(
+            OwnerDefinition ownerDef,
+            Entity prefab,
+            BuildingData prefabBuildingData,
+            BuildingConfigurationData buildingConfig,
+            ref Unity.Mathematics.Random random)
+        {
+            using NativeArray<Game.Prefabs.SubArea> subAreas =
+                EntityManager.GetBuffer<Game.Prefabs.SubArea>(prefab).ToNativeArray(Allocator.Temp);
+            using NativeArray<SubAreaNode> subAreaNodes =
+                EntityManager.GetBuffer<SubAreaNode>(prefab).ToNativeArray(Allocator.Temp);
+
+            NativeParallelHashMap<Entity, int> selectedSpawnables = default;
+            bool createdSurface = false;
+
+            try
+            {
+                ComponentLookup<SpawnableObjectData> spawnableLookup =
+                    GetComponentLookup<SpawnableObjectData>(true);
+
+                for (int i = 0; i < subAreas.Length; i++)
+                {
+                    Game.Prefabs.SubArea subArea = subAreas[i];
+                    if (!EntityManager.HasComponent<AreaGeometryData>(subArea.m_Prefab))
+                    {
+                        continue;
+                    }
+
+                    AreaGeometryData areaGeom = EntityManager.GetComponentData<AreaGeometryData>(subArea.m_Prefab);
+                    if (areaGeom.m_Type == Game.Areas.AreaType.Surface)
+                    {
+                        if (createdSurface || buildingConfig.m_ConstructionSurface == Entity.Null)
+                        {
+                            continue;
+                        }
+                        subArea.m_Prefab = buildingConfig.m_ConstructionSurface;
+                        createdSurface = true;
+                    }
+
+                    int areaSeed;
+                    if (EntityManager.HasBuffer<PlaceholderObjectElement>(subArea.m_Prefab))
+                    {
+                        if (!selectedSpawnables.IsCreated)
+                        {
+                            selectedSpawnables = new NativeParallelHashMap<Entity, int>(10, Allocator.Temp);
+                        }
+
+                        DynamicBuffer<PlaceholderObjectElement> placeholders =
+                            EntityManager.GetBuffer<PlaceholderObjectElement>(subArea.m_Prefab);
+                        if (!AreaUtils.SelectAreaPrefab(
+                                placeholders,
+                                spawnableLookup,
+                                selectedSpawnables,
+                                ref random,
+                                out subArea.m_Prefab,
+                                out areaSeed))
+                        {
+                            continue;
+                        }
+                    }
+                    else
+                    {
+                        areaSeed = random.NextInt();
+                    }
+
+                    Entity e = EntityManager.CreateEntity();
+                    EntityManager.AddComponentData(e, new CreationDefinition
+                    {
+                        m_Prefab = subArea.m_Prefab,
+                        m_RandomSeed = areaSeed,
+                        m_Flags = CreationFlags.Permanent
+                    });
+                    EntityManager.AddComponentData(e, default(Updated));
+                    EntityManager.AddComponentData(e, ownerDef);
+                    DynamicBuffer<Game.Areas.Node> nodes = EntityManager.AddBuffer<Game.Areas.Node>(e);
+
+                    if (areaGeom.m_Type == Game.Areas.AreaType.Surface)
+                    {
+                        Quad3 quad = BuildingUtils.CalculateCorners(
+                            new Transform(ownerDef.m_Position, ownerDef.m_Rotation),
+                            prefabBuildingData.m_LotSize);
+                        nodes.ResizeUninitialized(5);
+                        nodes[0] = new Game.Areas.Node(quad.a, float.MinValue);
+                        nodes[1] = new Game.Areas.Node(quad.b, float.MinValue);
+                        nodes[2] = new Game.Areas.Node(quad.c, float.MinValue);
+                        nodes[3] = new Game.Areas.Node(quad.d, float.MinValue);
+                        nodes[4] = new Game.Areas.Node(quad.a, float.MinValue);
+                        continue;
+                    }
+
+                    int count = subArea.m_NodeRange.y - subArea.m_NodeRange.x + 1;
+                    if (count <= 0)
+                    {
+                        continue;
+                    }
+
+                    nodes.ResizeUninitialized(count);
+                    int nodeIdx = subArea.m_NodeRange.x;
+                    for (int n = 0; n < count; n++)
+                    {
+                        SubAreaNode src = subAreaNodes[nodeIdx];
+                        float3 worldPos = ObjectUtils.LocalToWorld(
+                            ownerDef.m_Position,
+                            ownerDef.m_Rotation,
+                            src.m_Position);
+                        float elevation = math.select(float.MinValue, src.m_Position.y, src.m_ParentMesh >= 0);
+                        nodes[n] = new Game.Areas.Node(worldPos, elevation);
+                        nodeIdx++;
+                        if (nodeIdx >= subArea.m_NodeRange.y)
+                        {
+                            nodeIdx = subArea.m_NodeRange.x;
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                if (selectedSpawnables.IsCreated)
+                {
+                    selectedSpawnables.Dispose();
+                }
+            }
+        }
+
+        private void SpawnSubNets(OwnerDefinition ownerDef, Entity prefab, bool leftHandTraffic)
+        {
+            DynamicBuffer<Game.Prefabs.SubNet> subNetBuffer = EntityManager.GetBuffer<Game.Prefabs.SubNet>(prefab);
+            using NativeArray<Game.Prefabs.SubNet> subNetsCopy = subNetBuffer.ToNativeArray(Allocator.Temp);
+            NativeList<float4> nodePositions = new NativeList<float4>(subNetsCopy.Length * 2, Allocator.Temp);
+            try
+            {
+                for (int i = 0; i < subNetsCopy.Length; i++)
+                {
+                    Game.Prefabs.SubNet sn = subNetsCopy[i];
+                    if (sn.m_NodeIndex.x >= 0)
+                    {
+                        while (nodePositions.Length <= sn.m_NodeIndex.x)
+                        {
+                            nodePositions.Add(default);
+                        }
+                        nodePositions[sn.m_NodeIndex.x] += new float4(sn.m_Curve.a, 1f);
+                    }
+
+                    if (sn.m_NodeIndex.y >= 0)
+                    {
+                        while (nodePositions.Length <= sn.m_NodeIndex.y)
+                        {
+                            nodePositions.Add(default);
+                        }
+                        nodePositions[sn.m_NodeIndex.y] += new float4(sn.m_Curve.d, 1f);
+                    }
+                }
+
+                for (int i = 0; i < nodePositions.Length; i++)
+                {
+                    nodePositions[i] /= math.max(1f, nodePositions[i].w);
+                }
+
+                ComponentLookup<NetGeometryData> netGeomLookup = GetComponentLookup<NetGeometryData>(true);
+                for (int k = 0; k < subNetsCopy.Length; k++)
+                {
+                    DynamicBuffer<Game.Prefabs.SubNet> liveBuf = EntityManager.GetBuffer<Game.Prefabs.SubNet>(prefab);
+                    Game.Prefabs.SubNet sn = NetUtils.GetSubNet(liveBuf, k, leftHandTraffic, ref netGeomLookup);
+
+                    Entity e = EntityManager.CreateEntity();
+                    EntityManager.AddComponentData(e, new CreationDefinition
+                    {
+                        m_Prefab = sn.m_Prefab,
+                        m_Flags = CreationFlags.Permanent
+                    });
+                    EntityManager.AddComponentData(e, default(Updated));
+                    EntityManager.AddComponentData(e, ownerDef);
+
+                    Bezier4x3 worldCurve = ObjectUtils.LocalToWorld(ownerDef.m_Position, ownerDef.m_Rotation, sn.m_Curve);
+                    NetCourse course = new NetCourse
+                    {
+                        m_Curve = worldCurve,
+                        m_Length = MathUtils.Length(worldCurve),
+                        m_FixedIndex = -1
+                    };
+
+                    course.m_StartPosition.m_Position = sn.m_NodeIndex.x >= 0
+                        ? ObjectUtils.LocalToWorld(ownerDef.m_Position, ownerDef.m_Rotation, nodePositions[sn.m_NodeIndex.x].xyz)
+                        : worldCurve.a;
+                    course.m_StartPosition.m_Rotation = NetUtils.GetNodeRotation(MathUtils.StartTangent(worldCurve), ownerDef.m_Rotation);
+                    course.m_StartPosition.m_CourseDelta = 0f;
+                    course.m_StartPosition.m_Elevation = sn.m_Curve.a.y;
+                    course.m_StartPosition.m_ParentMesh = sn.m_ParentMesh.x;
+                    course.m_StartPosition.m_Flags |= CoursePosFlags.IsFirst | CoursePosFlags.DisableMerge;
+
+                    course.m_EndPosition.m_Position = sn.m_NodeIndex.y >= 0
+                        ? ObjectUtils.LocalToWorld(ownerDef.m_Position, ownerDef.m_Rotation, nodePositions[sn.m_NodeIndex.y].xyz)
+                        : worldCurve.d;
+                    course.m_EndPosition.m_Rotation = NetUtils.GetNodeRotation(MathUtils.EndTangent(worldCurve), ownerDef.m_Rotation);
+                    course.m_EndPosition.m_CourseDelta = 1f;
+                    course.m_EndPosition.m_Elevation = sn.m_Curve.d.y;
+                    course.m_EndPosition.m_ParentMesh = sn.m_ParentMesh.y;
+                    course.m_EndPosition.m_Flags |= CoursePosFlags.IsLast | CoursePosFlags.DisableMerge;
+
+                    if (course.m_StartPosition.m_Position.Equals(course.m_EndPosition.m_Position))
+                    {
+                        course.m_StartPosition.m_Flags |= CoursePosFlags.IsLast;
+                        course.m_EndPosition.m_Flags |= CoursePosFlags.IsFirst;
+                    }
+
+                    EntityManager.AddComponentData(e, course);
+                    if (sn.m_Upgrades != default)
+                    {
+                        EntityManager.AddComponentData(e, new Upgraded { m_Flags = sn.m_Upgrades });
+                    }
+                }
+            }
+            finally
+            {
+                nodePositions.Dispose();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Validates newly created vanilla industrial buildings in <see cref="SystemUpdatePhase.ModificationEnd"/>
+    /// against underlying <see cref="IndustrialSectorCell"/> annotations.
+    /// Compatible buildings receive <see cref="IndustrialBuildingSector"/>; incompatible buildings are replaced
+    /// with a matching vanilla industrial building prefab on the next <see cref="SystemUpdatePhase.Modification1"/>.
+    /// </summary>
+    public partial class IndustrialBuildingCheckSystem : GameSystemBase
+    {
+        private IndustrialZoneRegistrationSystem _regSystem;
+        private Game.Zones.SearchSystem _zoneSearchSystem;
+        private EntityQuery _createdBuildingQuery;
+        private EntityQuery _industrialPrefabQuery;
+        private uint _spawnCounter;
+
+        private struct SectorSampleIterator : INativeQuadTreeIterator<Entity, Bounds2>
+        {
+            public Bounds2 Bounds;
+            public int2 LotSize;
+            public float2 StartPosition;
+            public float2 Right;
+            public float2 Forward;
+            public ComponentLookup<Block> BlockLookup;
+            public ComponentLookup<ValidArea> ValidAreaLookup;
+            public BufferLookup<Cell> CellLookup;
+            public BufferLookup<IndustrialSectorCell> SectorCellLookup;
+            public FixedList32Bytes<int> SectorVotes; // Indices 0..7 -> count for sectorId 1..6
+
+            public bool Intersect(Bounds2 bounds)
+            {
+                return MathUtils.Intersect(bounds, Bounds);
+            }
+
+            public void Iterate(Bounds2 bounds, Entity blockEntity)
+            {
+                if (!MathUtils.Intersect(bounds, Bounds) ||
+                    !SectorCellLookup.HasBuffer(blockEntity) ||
+                    !BlockLookup.HasComponent(blockEntity) ||
+                    !ValidAreaLookup.HasComponent(blockEntity) ||
+                    !CellLookup.HasBuffer(blockEntity))
+                {
+                    return;
+                }
+
+                Block block = BlockLookup[blockEntity];
+                ValidArea validArea = ValidAreaLookup[blockEntity];
+                DynamicBuffer<Cell> cells = CellLookup[blockEntity];
+                DynamicBuffer<IndustrialSectorCell> sectorCells = SectorCellLookup[blockEntity];
+                if (sectorCells.Length != cells.Length)
+                {
+                    return;
+                }
+
+                float2 rowPos = StartPosition;
+                for (int y = 0; y < LotSize.y; y++)
+                {
+                    float2 pos = rowPos;
+                    for (int x = 0; x < LotSize.x; x++)
+                    {
+                        int2 cellIdx = ZoneUtils.GetCellIndex(block, pos);
+                        if (math.all((cellIdx >= validArea.m_Area.xz) & (cellIdx < validArea.m_Area.yw)))
+                        {
+                            int idx = cellIdx.y * block.m_Size.x + cellIdx.x;
+                            if (idx >= 0 && idx < cells.Length && (cells[idx].m_State & CellFlags.Visible) != CellFlags.None)
+                            {
+                                byte sid = sectorCells[idx].m_SectorId;
+                                if (sid >= 1 && sid < SectorVotes.Length)
+                                {
+                                    SectorVotes[sid] = SectorVotes[sid] + 1;
+                                }
+                            }
+                        }
+
+                        pos -= Right;
+                    }
+
+                    rowPos -= Forward;
+                }
+            }
+        }
+
+        protected override void OnCreate()
+        {
+            base.OnCreate();
+            _regSystem = World.GetOrCreateSystemManaged<IndustrialZoneRegistrationSystem>();
+            _zoneSearchSystem = World.GetOrCreateSystemManaged<Game.Zones.SearchSystem>();
+            _createdBuildingQuery = GetEntityQuery(new EntityQueryDesc
+            {
+                All = new[]
+                {
+                    ComponentType.ReadOnly<Building>(),
+                    ComponentType.ReadOnly<Created>(),
+                    ComponentType.ReadOnly<PrefabRef>(),
+                    ComponentType.ReadOnly<Transform>()
+                },
+                None = new[]
+                {
+                    ComponentType.ReadOnly<Deleted>(),
+                    ComponentType.ReadOnly<Temp>()
+                }
+            });
+            _industrialPrefabQuery = GetEntityQuery(
+                ComponentType.ReadOnly<BuildingData>(),
+                ComponentType.ReadOnly<SpawnableBuildingData>(),
+                ComponentType.ReadOnly<BuildingPropertyData>(),
+                ComponentType.ReadOnly<PrefabData>(),
+                ComponentType.Exclude<SignatureBuildingData>());
+
+            RequireForUpdate(_createdBuildingQuery);
+        }
+
+        protected override void OnUpdate()
+        {
+            if (_regSystem == null || _regSystem.VanillaIndustrialZoneEntity == Entity.Null)
+            {
+                return;
+            }
+
+            NativeQuadTree<Entity, Bounds2> searchTree = _zoneSearchSystem.GetSearchTree(true, out JobHandle treeDeps);
+            treeDeps.Complete();
+
+            ComponentLookup<Block> blockLookup = GetComponentLookup<Block>(true);
+            ComponentLookup<ValidArea> validAreaLookup = GetComponentLookup<ValidArea>(true);
+            BufferLookup<Cell> cellLookup = GetBufferLookup<Cell>(true);
+            BufferLookup<IndustrialSectorCell> sectorLookup = GetBufferLookup<IndustrialSectorCell>(true);
+
+            using NativeArray<Entity> createdBuildings = _createdBuildingQuery.ToEntityArray(Allocator.Temp);
+            for (int i = 0; i < createdBuildings.Length; i++)
+            {
+                Entity building = createdBuildings[i];
+                PrefabRef prefabRef = EntityManager.GetComponentData<PrefabRef>(building);
+                Entity prefab = prefabRef.m_Prefab;
+                if (prefab == Entity.Null ||
+                    EntityManager.HasComponent<SignatureBuildingData>(prefab) ||
+                    !EntityManager.HasComponent<SpawnableBuildingData>(prefab) ||
+                    !EntityManager.HasComponent<BuildingData>(prefab))
+                {
+                    continue;
+                }
+
+                SpawnableBuildingData spawnData = EntityManager.GetComponentData<SpawnableBuildingData>(prefab);
+                if (spawnData.m_ZonePrefab != _regSystem.VanillaIndustrialZoneEntity)
+                {
+                    continue;
+                }
+
+                BuildingData bData = EntityManager.GetComponentData<BuildingData>(prefab);
+                Transform transform = EntityManager.GetComponentData<Transform>(building);
+
+                byte sectorId = SampleMajoritySector(
+                    searchTree,
+                    transform,
+                    bData.m_LotSize,
+                    ref blockLookup,
+                    ref validAreaLookup,
+                    ref cellLookup,
+                    ref sectorLookup);
+
+                if (sectorId == 0 || !ZoneCatalog.TryGetDefinition(sectorId, out ZoneDefinition def))
+                {
+                    continue;
+                }
+
+                if (IsBuildingCompatible(prefab, def))
+                {
+                    if (!EntityManager.HasComponent<IndustrialBuildingSector>(building))
+                    {
+                        EntityManager.AddComponentData(building, new IndustrialBuildingSector { m_SectorId = sectorId });
+                    }
+                    continue;
+                }
+
+                if (TryPickReplacementPrefab(prefab, bData, spawnData, def, out Entity replacementPrefab, out BuildingData repBData))
+                {
+                    Transform repTransform = transform;
+                    if (!repBData.m_LotSize.Equals(bData.m_LotSize))
+                    {
+                        float dz = (bData.m_LotSize.y - repBData.m_LotSize.y) * 4f;
+                        repTransform.m_Position += math.rotate(repTransform.m_Rotation, new float3(0f, 0f, dz));
+                    }
+
+                    EntityManager.AddComponentData(building, default(Deleted));
+                    _spawnCounter++;
+                    PendingBuildingSpawnQueue.Items.Add(new PendingBuildingSpawn
+                    {
+                        BuildingPrefab = replacementPrefab,
+                        Transform = repTransform,
+                        RandomSeed = (int)(building.Index + _spawnCounter * 7919)
+                    });
+                }
+            }
+        }
+
+        private byte SampleMajoritySector(
+            NativeQuadTree<Entity, Bounds2> searchTree,
+            Transform transform,
+            int2 lotSize,
+            ref ComponentLookup<Block> blockLookup,
+            ref ComponentLookup<ValidArea> validAreaLookup,
+            ref BufferLookup<Cell> cellLookup,
+            ref BufferLookup<IndustrialSectorCell> sectorLookup)
+        {
+            float2 right = math.rotate(transform.m_Rotation, new float3(8f, 0f, 0f)).xz;
+            float2 forward = math.rotate(transform.m_Rotation, new float3(0f, 0f, 8f)).xz;
+            float2 halfW = right * (lotSize.x * 0.5f - 0.5f);
+            float2 halfD = forward * (lotSize.y * 0.5f - 0.5f);
+            float2 extent = math.abs(halfD) + math.abs(halfW) + new float2(0.5f, 0.5f);
+
+            SectorSampleIterator iterator = new SectorSampleIterator
+            {
+                Bounds = new Bounds2(transform.m_Position.xz - extent, transform.m_Position.xz + extent),
+                LotSize = lotSize,
+                StartPosition = transform.m_Position.xz + halfD + halfW,
+                Right = right,
+                Forward = forward,
+                BlockLookup = blockLookup,
+                ValidAreaLookup = validAreaLookup,
+                CellLookup = cellLookup,
+                SectorCellLookup = sectorLookup
+            };
+            for (int v = 0; v < 8; v++)
+            {
+                iterator.SectorVotes.Add(0);
+            }
+
+            searchTree.Iterate(ref iterator);
+
+            byte bestSector = 0;
+            int bestCount = 0;
+            for (byte s = 1; s <= ZoneCatalog.Definitions.Length && s < iterator.SectorVotes.Length; s++)
+            {
+                int count = iterator.SectorVotes[s];
+                if (count > bestCount)
+                {
+                    bestCount = count;
+                    bestSector = s;
+                }
+            }
+
+            return bestSector;
+        }
+
+        private bool IsBuildingCompatible(Entity prefab, ZoneDefinition def)
+        {
+            bool isWarehouse = EntityManager.HasComponent<WarehouseData>(prefab);
+            if (def.IsWarehouseOnly)
+            {
+                return isWarehouse;
+            }
+
+            if (isWarehouse)
+            {
+                return false;
+            }
+
+            if (!EntityManager.HasComponent<BuildingPropertyData>(prefab))
+            {
+                return false;
+            }
+
+            BuildingPropertyData bProp = EntityManager.GetComponentData<BuildingPropertyData>(prefab);
+            return (bProp.m_AllowedManufactured & def.AllowedMask) != Resource.NoResource;
+        }
+
+        private bool TryPickReplacementPrefab(
+            Entity origPrefab,
+            BuildingData origBData,
+            SpawnableBuildingData origSpawnData,
+            ZoneDefinition def,
+            out Entity pickedPrefab,
+            out BuildingData pickedBData)
+        {
+            pickedPrefab = Entity.Null;
+            pickedBData = default;
+
+            using NativeArray<Entity> allPrefabs = _industrialPrefabQuery.ToEntityArray(Allocator.Temp);
+            List<(Entity Prefab, BuildingData BData, int Score)> candidates =
+                new List<(Entity, BuildingData, int)>();
+
+            Entity vanillaZone = _regSystem.VanillaIndustrialZoneEntity;
+            const Game.Prefabs.BuildingFlags cornerMask =
+                Game.Prefabs.BuildingFlags.LeftAccess | Game.Prefabs.BuildingFlags.RightAccess | Game.Prefabs.BuildingFlags.BackAccess;
+            Game.Prefabs.BuildingFlags origAccess = origBData.m_Flags & cornerMask;
+
+            for (int i = 0; i < allPrefabs.Length; i++)
+            {
+                Entity p = allPrefabs[i];
+                if (p == origPrefab)
+                {
+                    continue;
+                }
+
+                SpawnableBuildingData sp = EntityManager.GetComponentData<SpawnableBuildingData>(p);
+                if (sp.m_ZonePrefab != vanillaZone)
+                {
+                    continue;
+                }
+
+                if (!IsBuildingCompatible(p, def))
+                {
+                    continue;
+                }
+
+                BuildingData bd = EntityManager.GetComponentData<BuildingData>(p);
+                if (bd.m_LotSize.x > origBData.m_LotSize.x || bd.m_LotSize.y > origBData.m_LotSize.y)
+                {
+                    continue;
+                }
+
+                int areaDiff = (origBData.m_LotSize.x * origBData.m_LotSize.y) - (bd.m_LotSize.x * bd.m_LotSize.y);
+                int score = 0;
+                if (bd.m_LotSize.Equals(origBData.m_LotSize))
+                {
+                    score += 10000;
+                }
+                else
+                {
+                    score += math.max(0, 5000 - areaDiff * 150);
+                }
+
+                if (sp.m_Level == origSpawnData.m_Level)
+                {
+                    score += 1000;
+                }
+                else
+                {
+                    score -= math.abs(sp.m_Level - origSpawnData.m_Level) * 100;
+                }
+
+                if ((bd.m_Flags & cornerMask) == origAccess)
+                {
+                    score += 200;
+                }
+
+                candidates.Add((p, bd, score));
+            }
+
+            if (candidates.Count == 0)
+            {
+                return false;
+            }
+
+            int bestScore = int.MinValue;
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                if (candidates[i].Score > bestScore)
+                {
+                    bestScore = candidates[i].Score;
+                }
+            }
+
+            List<(Entity Prefab, BuildingData BData)> topTier = new List<(Entity, BuildingData)>();
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                if (candidates[i].Score == bestScore)
+                {
+                    topTier.Add((candidates[i].Prefab, candidates[i].BData));
+                }
+            }
+
+            int pickIdx = (int)(_spawnCounter % (uint)topTier.Count);
+            pickedPrefab = topTier[pickIdx].Prefab;
+            pickedBData = topTier[pickIdx].BData;
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Enforces zoned sector rules on company renters inside <see cref="IndustrialBuildingSector"/> buildings
+    /// right before <see cref="PropertyProcessingSystem"/> processes rent actions.
+    /// Evicts incompatible companies and immediately spawns & rents matching vanilla companies.
+    /// </summary>
+    public partial class IndustrialSectorEnforcementSystem : GameSystemBase
+    {
+        private PropertyProcessingSystem _propertyProcessingSystem;
+        private IndustrialDemandSystem _industrialDemandSystem;
+        private ResourceSystem _resourceSystem;
+        private EntityQuery _sectorBuildingQuery;
+        private EntityQuery _industrialCompanyPrefabQuery;
+        private EntityQuery _storageCompanyPrefabQuery;
+        private uint _rngState = 1337u;
+
+        protected override void OnCreate()
+        {
+            base.OnCreate();
+            _propertyProcessingSystem = World.GetOrCreateSystemManaged<PropertyProcessingSystem>();
+            _industrialDemandSystem = World.GetOrCreateSystemManaged<IndustrialDemandSystem>();
+            _resourceSystem = World.GetOrCreateSystemManaged<ResourceSystem>();
+
+            _sectorBuildingQuery = GetEntityQuery(new EntityQueryDesc
+            {
+                All = new[]
+                {
+                    ComponentType.ReadOnly<IndustrialBuildingSector>(),
+                    ComponentType.ReadOnly<Building>(),
+                    ComponentType.ReadWrite<Renter>(),
+                    ComponentType.ReadOnly<PrefabRef>()
+                },
+                None = new[]
+                {
+                    ComponentType.ReadOnly<Deleted>(),
+                    ComponentType.ReadOnly<Temp>()
+                }
+            });
+
+            _industrialCompanyPrefabQuery = GetEntityQuery(
+                ComponentType.ReadOnly<ArchetypeData>(),
+                ComponentType.ReadOnly<IndustrialCompanyData>(),
+                ComponentType.ReadOnly<IndustrialProcessData>(),
+                ComponentType.Exclude<StorageCompanyData>());
+
+            _storageCompanyPrefabQuery = GetEntityQuery(
+                ComponentType.ReadOnly<ArchetypeData>(),
+                ComponentType.ReadOnly<IndustrialProcessData>(),
+                ComponentType.ReadOnly<StorageCompanyData>());
+
+            RequireForUpdate(_sectorBuildingQuery);
+        }
+
+        protected override void OnUpdate()
+        {
+            if (_propertyProcessingSystem == null || !_propertyProcessingSystem.Enabled)
+            {
+                return;
+            }
+
+            NativeArray<int> indDemands = _industrialDemandSystem.GetResourceDemands(out JobHandle d1);
+            NativeArray<int> storageDemands = _industrialDemandSystem.GetStorageCompanyDemands(out JobHandle d2);
+            d1.Complete();
+            d2.Complete();
+
+            NativeQueue<RentAction> rentQueue = _propertyProcessingSystem.GetRentActionQueue(out JobHandle rDeps);
+            rDeps.Complete();
+
+            ResourcePrefabs resourcePrefabs = _resourceSystem.GetPrefabs();
+
+            using NativeArray<Entity> buildings = _sectorBuildingQuery.ToEntityArray(Allocator.Temp);
+            for (int i = 0; i < buildings.Length; i++)
+            {
+                Entity building = buildings[i];
+                IndustrialBuildingSector sector = EntityManager.GetComponentData<IndustrialBuildingSector>(building);
+                if (!ZoneCatalog.TryGetDefinition(sector.m_SectorId, out ZoneDefinition def))
+                {
+                    continue;
+                }
+
+                PrefabRef bPrefabRef = EntityManager.GetComponentData<PrefabRef>(building);
+                if (bPrefabRef.m_Prefab == Entity.Null ||
+                    !EntityManager.HasComponent<BuildingPropertyData>(bPrefabRef.m_Prefab))
+                {
+                    continue;
+                }
+
+                BuildingPropertyData bProp = EntityManager.GetComponentData<BuildingPropertyData>(bPrefabRef.m_Prefab);
+                DynamicBuffer<Renter> renters = EntityManager.GetBuffer<Renter>(building);
+
+                bool evictedAny = false;
+                bool hasValidCompany = false;
+
+                for (int r = renters.Length - 1; r >= 0; r--)
+                {
+                    Entity renter = renters[r].m_Renter;
+                    if (!EntityManager.Exists(renter) || !EntityManager.HasComponent<CompanyData>(renter))
+                    {
+                        continue;
+                    }
+
+                    if (IsCompanyCompatible(renter, def))
+                    {
+                        hasValidCompany = true;
+                        continue;
+                    }
+
+                    renters.RemoveAt(r);
+                    if (EntityManager.HasComponent<PropertyRenter>(renter))
+                    {
+                        EntityManager.RemoveComponent<PropertyRenter>(renter);
+                    }
+                    if (!EntityManager.HasComponent<Deleted>(renter))
+                    {
+                        EntityManager.AddComponentData(renter, default(Deleted));
+                    }
+                    evictedAny = true;
+                }
+
+                if (evictedAny && !hasValidCompany)
+                {
+                    Entity replacementCompany = CreateMatchingCompany(def, bProp, indDemands, storageDemands, resourcePrefabs);
+                    if (replacementCompany != Entity.Null)
+                    {
+                        rentQueue.Enqueue(new RentAction
+                        {
+                            m_Property = building,
+                            m_Renter = replacementCompany,
+                            m_Flags = def.IsWarehouseOnly ? RentActionFlags.Storage : default
+                        });
+                    }
+                }
+            }
+        }
+
+        private bool IsCompanyCompatible(Entity companyEntity, ZoneDefinition def)
+        {
+            bool isStorage = EntityManager.HasComponent<Game.Companies.StorageCompany>(companyEntity);
+            if (def.IsWarehouseOnly)
+            {
+                return isStorage;
+            }
+
+            if (isStorage || EntityManager.HasComponent<Game.Companies.ExtractorCompany>(companyEntity))
+            {
+                return false;
+            }
+
+            if (!EntityManager.HasComponent<PrefabRef>(companyEntity))
+            {
+                return false;
+            }
+
+            Entity companyPrefab = EntityManager.GetComponentData<PrefabRef>(companyEntity).m_Prefab;
+            if (companyPrefab == Entity.Null || !EntityManager.HasComponent<IndustrialProcessData>(companyPrefab))
+            {
+                return false;
+            }
+
+            IndustrialProcessData process = EntityManager.GetComponentData<IndustrialProcessData>(companyPrefab);
+            return (process.m_Output.m_Resource & def.AllowedMask) != Resource.NoResource;
+        }
+
+        private Entity CreateMatchingCompany(
+            ZoneDefinition def,
+            BuildingPropertyData bProp,
+            NativeArray<int> indDemands,
+            NativeArray<int> storageDemands,
+            ResourcePrefabs resourcePrefabs)
+        {
+            EntityQuery prefabQuery = def.IsWarehouseOnly ? _storageCompanyPrefabQuery : _industrialCompanyPrefabQuery;
+            using NativeArray<Entity> prefabs = prefabQuery.ToEntityArray(Allocator.Temp);
+            List<(Entity Prefab, ArchetypeData Arch, int Weight)> matches = new List<(Entity, ArchetypeData, int)>();
+            List<(Entity Prefab, ArchetypeData Arch, int Weight)> fallbackMatches = new List<(Entity, ArchetypeData, int)>();
+
+            for (int i = 0; i < prefabs.Length; i++)
+            {
+                Entity prefab = prefabs[i];
+                IndustrialProcessData process = EntityManager.GetComponentData<IndustrialProcessData>(prefab);
+                Resource outputRes = process.m_Output.m_Resource;
+                if (outputRes == Resource.NoResource)
+                {
+                    continue;
+                }
+
+                if (!def.IsWarehouseOnly)
+                {
+                    Entity resPrefab = resourcePrefabs[outputRes];
+                    if (resPrefab != Entity.Null &&
+                        EntityManager.HasComponent<ResourceData>(resPrefab) &&
+                        EntityManager.GetComponentData<ResourceData>(resPrefab).m_IsMaterial)
+                    {
+                        continue;
+                    }
+
+                    if ((outputRes & def.AllowedMask) == Resource.NoResource)
+                    {
+                        continue;
+                    }
+                }
+                else
+                {
+                    StorageCompanyData st = EntityManager.GetComponentData<StorageCompanyData>(prefab);
+                    if (st.m_StoredResources == Resource.NoResource)
+                    {
+                        continue;
+                    }
+                }
+
+                ArchetypeData arch = EntityManager.GetComponentData<ArchetypeData>(prefab);
+                int resIdx = EconomyUtils.GetResourceIndex(outputRes);
+                NativeArray<int> demands = def.IsWarehouseOnly ? storageDemands : indDemands;
+                int weight = (resIdx >= 0 && resIdx < demands.Length) ? math.max(1, demands[resIdx]) : 1;
+
+                Resource bAllowed = def.IsWarehouseOnly ? bProp.m_AllowedStored : bProp.m_AllowedManufactured;
+                if (bAllowed == Resource.NoResource || (outputRes & bAllowed) != Resource.NoResource)
+                {
+                    matches.Add((prefab, arch, weight));
+                }
+                else
+                {
+                    fallbackMatches.Add((prefab, arch, weight));
+                }
+            }
+
+            List<(Entity Prefab, ArchetypeData Arch, int Weight)> pool = matches.Count > 0 ? matches : fallbackMatches;
+            if (pool.Count == 0)
+            {
+                return Entity.Null;
+            }
+
+            int totalWeight = 0;
+            for (int i = 0; i < pool.Count; i++)
+            {
+                totalWeight += pool[i].Weight;
+            }
+
+            _rngState = _rngState * 1664525u + 1013904223u;
+            int roll = (int)(_rngState % (uint)math.max(1, totalWeight));
+            int cumulative = 0;
+            (Entity Prefab, ArchetypeData Arch, int Weight) chosen = pool[0];
+
+            for (int i = 0; i < pool.Count; i++)
+            {
+                cumulative += pool[i].Weight;
+                if (roll < cumulative)
+                {
+                    chosen = pool[i];
+                    break;
+                }
+            }
+
+            Entity company = EntityManager.CreateEntity(chosen.Arch.m_Archetype);
+            EntityManager.SetComponentData(company, new PrefabRef { m_Prefab = chosen.Prefab });
+            return company;
+        }
+    }
+}

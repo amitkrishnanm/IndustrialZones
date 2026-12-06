@@ -4,6 +4,7 @@ using Game;
 using Game.Common;
 using Game.Economy;
 using Game.Prefabs;
+using Game.Zones;
 using Unity.Collections;
 using Unity.Entities;
 using AreaType = Game.Zones.AreaType;
@@ -11,23 +12,23 @@ using AreaType = Game.Zones.AreaType;
 namespace IndustrialZones
 {
     /// <summary>
-    /// Runs in PrefabUpdate before PrefabInitializeSystem so our custom ZonePrefabs and cloned
-    /// industrial/warehouse BuildingPrefabs go through vanilla CS2 initialization cleanly, including
-    /// UI registration in Zones -> Industrial, ZoneSystem color assignment, and BuildingSpawnGroupData.
+    /// Registers the 6 specialized industrial ZonePrefab brushes inside the Zones -> Industrial toolbar.
+    /// Does not clone BuildingPrefabs: all placed zones and spawned buildings remain 100% vanilla prefabs
+    /// so saved cities remain completely safe even if the mod is later unsubscribed.
     /// </summary>
     public partial class IndustrialZoneRegistrationSystem : GameSystemBase
     {
         private PrefabSystem m_PrefabSystem;
         private EntityQuery m_CreatedZoneQuery;
         private EntityQuery m_AllZoneQuery;
-        private EntityQuery m_CreatedBuildingQuery;
-        private EntityQuery m_AllBuildingQuery;
 
         private ZonePrefab m_TemplateZone;
         private readonly Dictionary<string, ZonePrefab> m_CustomZones = new Dictionary<string, ZonePrefab>(StringComparer.Ordinal);
-        private readonly HashSet<PrefabBase> m_ProcessedSourceBuildings = new HashSet<PrefabBase>();
-        private readonly HashSet<PrefabBase> m_CustomClonePrefabs = new HashSet<PrefabBase>();
-        private bool m_NeedsInitialBuildingBackfill;
+        private readonly Dictionary<ushort, byte> m_ZoneIndexToSectorId = new Dictionary<ushort, byte>();
+
+        public ZoneType VanillaIndustrialZoneType { get; private set; }
+        public Entity VanillaIndustrialZoneEntity { get; private set; }
+        public bool IsReady { get; private set; }
 
         protected override void OnCreate()
         {
@@ -60,81 +61,28 @@ namespace IndustrialZones
                     ComponentType.ReadOnly<Deleted>(),
                 },
             });
-
-            m_CreatedBuildingQuery = GetEntityQuery(new EntityQueryDesc
-            {
-                All = new[]
-                {
-                    ComponentType.ReadOnly<Created>(),
-                    ComponentType.ReadOnly<PrefabData>(),
-                    ComponentType.ReadOnly<BuildingData>(),
-                    ComponentType.ReadOnly<SpawnableBuildingData>(),
-                },
-                None = new[]
-                {
-                    ComponentType.ReadOnly<Deleted>(),
-                    ComponentType.ReadOnly<SignatureBuildingData>(),
-                },
-            });
-
-            m_AllBuildingQuery = GetEntityQuery(new EntityQueryDesc
-            {
-                All = new[]
-                {
-                    ComponentType.ReadOnly<PrefabData>(),
-                    ComponentType.ReadOnly<BuildingData>(),
-                    ComponentType.ReadOnly<SpawnableBuildingData>(),
-                },
-                None = new[]
-                {
-                    ComponentType.ReadOnly<Deleted>(),
-                    ComponentType.ReadOnly<SignatureBuildingData>(),
-                },
-            });
         }
 
         protected override void OnUpdate()
         {
-            bool hasCreatedZones = !m_CreatedZoneQuery.IsEmptyIgnoreFilter;
-            bool hasCreatedBuildings = !m_CreatedBuildingQuery.IsEmptyIgnoreFilter;
-
-            if (!hasCreatedZones && !hasCreatedBuildings && !m_NeedsInitialBuildingBackfill)
-            {
-                return;
-            }
-
-            if (m_CustomZones.Count == 0)
+            if (m_CustomZones.Count == 0 && (!m_CreatedZoneQuery.IsEmptyIgnoreFilter || !m_AllZoneQuery.IsEmptyIgnoreFilter))
             {
                 TryCreateCustomZones();
-                if (m_CustomZones.Count == 0)
-                {
-                    return;
-                }
-                m_NeedsInitialBuildingBackfill = true;
             }
 
-            int addedClones = 0;
-            var newBuildingLabels = new Dictionary<string, string>(StringComparer.Ordinal);
+            if (m_CustomZones.Count > 0 && !IsReady)
+            {
+                RefreshZoneTypeCache();
+            }
+        }
 
-            if (m_NeedsInitialBuildingBackfill)
+        public bool TryGetSectorId(ZoneType zoneType, out byte sectorId)
+        {
+            if (!IsReady && m_CustomZones.Count > 0)
             {
-                m_NeedsInitialBuildingBackfill = false;
-                addedClones += ProcessBuildingQuery(m_AllBuildingQuery, newBuildingLabels);
+                RefreshZoneTypeCache();
             }
-            else if (hasCreatedBuildings)
-            {
-                addedClones += ProcessBuildingQuery(m_CreatedBuildingQuery, newBuildingLabels);
-            }
-
-            if (newBuildingLabels.Count > 0)
-            {
-                ModLocalization.RegisterDynamicEntries(newBuildingLabels);
-            }
-
-            if (addedClones > 0)
-            {
-                Mod.log.Info($"Registered {addedClones} cloned industrial/warehouse building prefabs across {m_CustomZones.Count} custom zones.");
-            }
+            return m_ZoneIndexToSectorId.TryGetValue(zoneType.m_Index, out sectorId);
         }
 
         private void TryCreateCustomZones()
@@ -165,10 +113,10 @@ namespace IndustrialZones
                 clonedZone.Remove<ObsoleteIdentifiers>();
                 clonedZone.m_AreaType = AreaType.Industrial;
                 clonedZone.m_Office = false;
-                clonedZone.m_Color = def.FillColor;
-                clonedZone.m_Edge = def.EdgeColor;
+                // Keep vanilla Industrial fill & edge colors
+                clonedZone.m_Color = template.m_Color;
+                clonedZone.m_Edge = template.m_Edge;
 
-                // Keep ZonePrefab unlock progression matching vanilla Industrial (UIObject group & Unlockable preserved)
                 ZoneProperties zoneProps = clonedZone.AddOrGetComponent<ZoneProperties>();
                 zoneProps.m_AllowedInput = null;
                 zoneProps.m_AllowedSold = Array.Empty<ResourceInEditor>();
@@ -192,16 +140,66 @@ namespace IndustrialZones
                 uiObj.m_Icon = def.IconUri;
                 uiObj.m_IsDebugObject = false;
 
-                m_CustomClonePrefabs.Add(clonedZone);
                 if (m_PrefabSystem.AddPrefab(clonedZone))
                 {
                     m_CustomZones[def.PrefabName] = clonedZone;
-                    Mod.log.Info($"Registered custom zone prefab '{def.PrefabName}' ({def.DisplayName}).");
+                    Mod.log.Info($"Registered custom UI zone brush '{def.PrefabName}' ({def.DisplayName}).");
                 }
                 else
                 {
-                    Mod.log.Warn($"Failed to register custom zone prefab '{def.PrefabName}'.");
+                    Mod.log.Warn($"Failed to register custom zone brush '{def.PrefabName}'.");
                 }
+            }
+        }
+
+        private void RefreshZoneTypeCache()
+        {
+            if (m_TemplateZone == null)
+                return;
+
+            Entity vanillaEnt = m_PrefabSystem.GetEntity(m_TemplateZone);
+            if (vanillaEnt == Entity.Null || !EntityManager.HasComponent<ZoneData>(vanillaEnt))
+                return;
+
+            ZoneData vanillaData = EntityManager.GetComponentData<ZoneData>(vanillaEnt);
+            if (vanillaData.m_ZoneType.Equals(ZoneType.None))
+                return;
+
+            VanillaIndustrialZoneEntity = vanillaEnt;
+            VanillaIndustrialZoneType = vanillaData.m_ZoneType;
+
+            m_ZoneIndexToSectorId.Clear();
+            bool allResolved = true;
+            for (int i = 0; i < ZoneCatalog.Definitions.Length; i++)
+            {
+                ZoneDefinition def = ZoneCatalog.Definitions[i];
+                if (!m_CustomZones.TryGetValue(def.PrefabName, out var customZone))
+                {
+                    allResolved = false;
+                    continue;
+                }
+
+                Entity customEnt = m_PrefabSystem.GetEntity(customZone);
+                if (customEnt == Entity.Null || !EntityManager.HasComponent<ZoneData>(customEnt))
+                {
+                    allResolved = false;
+                    continue;
+                }
+
+                ZoneData zData = EntityManager.GetComponentData<ZoneData>(customEnt);
+                if (zData.m_ZoneType.Equals(ZoneType.None))
+                {
+                    allResolved = false;
+                    continue;
+                }
+
+                m_ZoneIndexToSectorId[zData.m_ZoneType.m_Index] = (byte)(i + 1);
+            }
+
+            if (allResolved && m_ZoneIndexToSectorId.Count > 0)
+            {
+                IsReady = true;
+                Mod.log.Info($"Cached {m_ZoneIndexToSectorId.Count} custom zone types mapped cleanly to vanilla Industrial Manufacturing (index {VanillaIndustrialZoneType.m_Index}).");
             }
         }
 
@@ -227,7 +225,6 @@ namespace IndustrialZones
 
                 if (hasUiGroup && hasMfg)
                 {
-                    // Prefer vanilla "Industrial Manufacturing" by exact name if present
                     if (string.Equals(zonePrefab.name, "Industrial Manufacturing", StringComparison.OrdinalIgnoreCase))
                     {
                         return zonePrefab;
@@ -241,196 +238,6 @@ namespace IndustrialZones
 
             return bestMatch;
         }
-
-        private int ProcessBuildingQuery(EntityQuery query, Dictionary<string, string> buildingLabels)
-        {
-            if (query.IsEmptyIgnoreFilter)
-            {
-                return 0;
-            }
-
-            int clonesAdded = 0;
-            using NativeArray<PrefabData> prefabDataArray = query.ToComponentDataArray<PrefabData>(Allocator.Temp);
-
-            for (int i = 0; i < prefabDataArray.Length; i++)
-            {
-                if (!m_PrefabSystem.TryGetPrefab<BuildingPrefab>(prefabDataArray[i], out var buildingPrefab) || buildingPrefab == null)
-                {
-                    continue;
-                }
-
-                if (m_CustomClonePrefabs.Contains(buildingPrefab) || !m_ProcessedSourceBuildings.Add(buildingPrefab))
-                {
-                    continue;
-                }
-
-                if (buildingPrefab.Has<PlaceholderBuilding>() || buildingPrefab.Has<SignatureBuilding>())
-                {
-                    continue;
-                }
-
-                if (!buildingPrefab.TryGet<SpawnableBuilding>(out var spawnable) || spawnable.m_ZoneType == null)
-                {
-                    continue;
-                }
-
-                ZonePrefab sourceZone = spawnable.m_ZoneType;
-                if (sourceZone.m_AreaType != AreaType.Industrial ||
-                    sourceZone.m_Office ||
-                    ZoneCatalog.IsCustomZoneName(sourceZone.name))
-                {
-                    continue;
-                }
-
-                if (!TryClassifyBuilding(buildingPrefab, sourceZone, out bool isWarehouse, out Resource allowedMfg, out Resource allowedStored))
-                {
-                    continue;
-                }
-
-                for (int d = 0; d < ZoneCatalog.Definitions.Length; d++)
-                {
-                    ZoneDefinition def = ZoneCatalog.Definitions[d];
-                    if (!m_CustomZones.TryGetValue(def.PrefabName, out var targetZone) || targetZone == null)
-                    {
-                        continue;
-                    }
-
-                    if (def.IsWarehouseOnly)
-                    {
-                        if (!isWarehouse)
-                        {
-                            continue;
-                        }
-
-                        Resource storedOverlap = allowedStored & def.AllowedMask;
-                        if (storedOverlap == Resource.NoResource)
-                        {
-                            continue;
-                        }
-
-                        if (TryCloneBuildingForZone(buildingPrefab, targetZone, isWarehouseZone: true, Resource.NoResource, storedOverlap, out var clonedName))
-                        {
-                            clonesAdded++;
-                            RecordBuildingLocalization(buildingPrefab.name, clonedName, buildingLabels);
-                        }
-                    }
-                    else
-                    {
-                        if (isWarehouse)
-                        {
-                            continue;
-                        }
-
-                        Resource mfgOverlap = allowedMfg & def.AllowedMask;
-                        if (mfgOverlap == Resource.NoResource)
-                        {
-                            continue;
-                        }
-
-                        if (TryCloneBuildingForZone(buildingPrefab, targetZone, isWarehouseZone: false, mfgOverlap, Resource.NoResource, out var clonedName))
-                        {
-                            clonesAdded++;
-                            RecordBuildingLocalization(buildingPrefab.name, clonedName, buildingLabels);
-                        }
-                    }
-                }
-            }
-
-            return clonesAdded;
-        }
-
-        private static bool TryClassifyBuilding(
-            BuildingPrefab buildingPrefab,
-            ZonePrefab sourceZone,
-            out bool isWarehouse,
-            out Resource allowedMfg,
-            out Resource allowedStored)
-        {
-            if (buildingPrefab.TryGet<BuildingProperties>(out var bProps))
-            {
-                allowedMfg = EconomyUtils.GetResources(bProps.m_AllowedManufactured, Resource.NoResource);
-                allowedStored = EconomyUtils.GetResources(bProps.m_AllowedStored, Resource.NoResource);
-            }
-            else if (sourceZone.TryGet<ZoneProperties>(out var zProps))
-            {
-                allowedMfg = EconomyUtils.GetResources(zProps.m_AllowedManufactured, Resource.NoResource);
-                allowedStored = EconomyUtils.GetResources(zProps.m_AllowedStored, Resource.NoResource);
-            }
-            else
-            {
-                allowedMfg = Resource.NoResource;
-                allowedStored = Resource.NoResource;
-            }
-
-            isWarehouse = allowedStored != Resource.NoResource;
-            return isWarehouse || allowedMfg != Resource.NoResource;
-        }
-
-        private bool TryCloneBuildingForZone(
-            BuildingPrefab sourceBuilding,
-            ZonePrefab targetZone,
-            bool isWarehouseZone,
-            Resource mfgOverlap,
-            Resource storedOverlap,
-            out string clonedName)
-        {
-            clonedName = $"{targetZone.name}__{sourceBuilding.name}";
-
-            BuildingPrefab clonedBuilding = (BuildingPrefab)sourceBuilding.Clone(clonedName);
-            clonedBuilding.Remove<ObsoleteIdentifiers>();
-            if (!clonedBuilding.TryGet<SpawnableBuilding>(out var clonedSpawnable))
-            {
-                return false;
-            }
-
-            clonedSpawnable.m_ZoneType = targetZone;
-
-            // Ensure BuildingProperties does not re-enable warehouses in manufacturing zones or leaked resources in sector zones
-            if (isWarehouseZone)
-            {
-                BuildingProperties props = clonedBuilding.AddOrGetComponent<BuildingProperties>();
-                props.m_AllowedManufactured = Array.Empty<ResourceInEditor>();
-                props.m_AllowedStored = ZoneCatalog.MaskToEditorArray(storedOverlap);
-                props.m_AllowedSold = Array.Empty<ResourceInEditor>();
-                if (props.m_SpaceMultiplier <= 0f && targetZone.TryGet<ZoneProperties>(out var zProps))
-                {
-                    props.m_SpaceMultiplier = zProps.m_SpaceMultiplier;
-                }
-            }
-            else if (clonedBuilding.TryGet<BuildingProperties>(out var existingBProps))
-            {
-                existingBProps.m_AllowedStored = Array.Empty<ResourceInEditor>();
-                existingBProps.m_AllowedManufactured = ZoneCatalog.MaskToEditorArray(mfgOverlap);
-            }
-
-            m_CustomClonePrefabs.Add(clonedBuilding);
-            if (!m_PrefabSystem.AddPrefab(clonedBuilding))
-            {
-                m_CustomClonePrefabs.Remove(clonedBuilding);
-                return false;
-            }
-
-            return true;
-        }
-
-        private static void RecordBuildingLocalization(
-            string sourcePrefabName,
-            string clonedPrefabName,
-            Dictionary<string, string> buildingLabels)
-        {
-            string sourceKey = $"Assets.NAME[{sourcePrefabName}]";
-            string clonedKey = $"Assets.NAME[{clonedPrefabName}]";
-            string resolvedName = ModLocalization.TryGetGameLocaleValue(sourceKey, out string localized)
-                ? localized
-                : sourcePrefabName;
-            buildingLabels[clonedKey] = resolvedName;
-
-            string sourceDescKey = $"Assets.DESCRIPTION[{sourcePrefabName}]";
-            string clonedDescKey = $"Assets.DESCRIPTION[{clonedPrefabName}]";
-            if (ModLocalization.TryGetGameLocaleValue(sourceDescKey, out string localizedDesc))
-            {
-                buildingLabels[clonedDescKey] = localizedDesc;
-            }
-        }
     }
 }
+

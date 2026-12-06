@@ -238,6 +238,18 @@ namespace IndustrialZones
             return !string.IsNullOrEmpty(name) && s_CustomZoneNames.Contains(name);
         }
 
+        public static bool TryGetDefinition(byte sectorId, out ZoneDefinition def)
+        {
+            int idx = sectorId - 1;
+            if (idx >= 0 && idx < Definitions.Length)
+            {
+                def = Definitions[idx];
+                return true;
+            }
+            def = null;
+            return false;
+        }
+
         public static ResourceInEditor[] MaskToEditorArray(Resource mask)
         {
             if (mask == Resource.NoResource)

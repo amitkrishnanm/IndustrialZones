@@ -20,4 +20,4 @@ Alongside vanilla Industrial zoning, the **Zones → Industrial** menu gains:
    The build deploys `IndustrialZones.dll` and `Icons/*.svg` to the local CS2 `Mods/IndustrialZones` directory.
 
 ## License
-This project is **All Rights Reserved** (source-available for personal local builds and GitHub contributions only; no commercial use, redistribution, or patent grant). See [LICENSE.md](LICENSE.md) for details.
+This project is **All Rights Reserved** (free for players & monetized gameplay videos/livestreams and GitHub contributions; no reselling, paywalling, redistribution, or patent grant). See [LICENSE.md](LICENSE.md) for details.

@@ -6,7 +6,7 @@
 [![License: All Rights Reserved](https://img.shields.io/badge/License-All%20Rights%20Reserved-red.svg)](LICENSE.md)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-kl09joker-yellow.svg)](https://buymeacoffee.com/kl09joker)
 
-**[Available on Paradox Mods](https://mods.paradoxplaza.com/mods/171051/Windows)** · **[GitHub Repository](https://github.com/amitkrishnanm/IndustrialZones)** · **[Buy Me a Coffee](https://buymeacoffee.com/kl09joker)**
+**[Available on Paradox Mods](https://mods.paradoxplaza.com/mods/171051/Windows)** · **[Paradox Forum Discussion](https://forum.paradoxplaza.com/forum/threads/better-industrial-zoning.1954113/)** · **[GitHub Repository](https://github.com/amitkrishnanm/IndustrialZones)** · **[Buy Me a Coffee](https://buymeacoffee.com/kl09joker)**
 
 **Better Industrial Zoning** splits generic industrial zoning directly inside the native **Zones → Industrial** toolbar into separate **Manufacturing**, **Warehouses**, and **specialized sector zones** — with zero extra UI windows, zero external mod dependencies, and **100% save compatibility (safe to uninstall anytime)**.
 

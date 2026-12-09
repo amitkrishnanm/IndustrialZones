@@ -47,9 +47,11 @@ namespace IndustrialZones
             ModLocalization.RegisterSettings(Settings);
             AssetDatabase.global.LoadSettings(nameof(IndustrialZones), Settings, new Setting(this));
             IndustrialToolbarSyncSystem.RequestSync();
+            WarehousePollutionSyncSystem.RequestSync();
 
             updateSystem.UpdateBefore<IndustrialZoneRegistrationSystem, PrefabInitializeSystem>(SystemUpdatePhase.PrefabUpdate);
             updateSystem.UpdateBefore<IndustrialToolbarSyncSystem, ToolbarUISystem>(SystemUpdatePhase.UIUpdate);
+            updateSystem.UpdateBefore<WarehousePollutionSyncSystem, ToolbarUISystem>(SystemUpdatePhase.UIUpdate);
             updateSystem.UpdateBefore<IndustrialZonePaintSystem, Game.Zones.CellCheckSystem>(SystemUpdatePhase.Modification5);
             updateSystem.UpdateBefore<IndustrialBuildingSpawnSystem>(SystemUpdatePhase.Modification1);
             updateSystem.UpdateAt<IndustrialBuildingCheckSystem>(SystemUpdatePhase.Modification2);

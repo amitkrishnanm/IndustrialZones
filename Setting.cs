@@ -12,21 +12,32 @@ namespace IndustrialZones
         ByItem
     }
 
+    public enum WarehousePollutionLevel
+    {
+        Default,
+        Low,
+        Zero
+    }
+
     /// <summary>
     /// Persistent mod options exposed in Options -> Mod Settings -> Better Industrial Zoning.
     /// </summary>
     [FileLocation(nameof(IndustrialZones))]
-    [SettingsUIGroupOrder(kToolbarGroup, kFilterGroup)]
-    [SettingsUIShowGroupName(kToolbarGroup, kFilterGroup)]
+    [SettingsUIGroupOrder(kToolbarGroup, kFilterGroup, kSimulationGroup)]
+    [SettingsUIShowGroupName(kToolbarGroup, kFilterGroup, kSimulationGroup)]
     public class Setting : ModSetting
     {
         public const string kSection = "Main";
         public const string kToolbarGroup = "ToolbarLayout";
         public const string kFilterGroup = "Filters";
+        public const string kSimulationGroup = "Simulation";
 
         private ZoneGroupDisplayMode _manufacturingMode = ZoneGroupDisplayMode.ByCategory;
         private ZoneGroupDisplayMode _warehouseMode = ZoneGroupDisplayMode.ByCategory;
         private bool _includeGeneralBrushes = true;
+        private bool _disableWarehouseGroundPollution;
+        private WarehousePollutionLevel _warehouseAirPollution = WarehousePollutionLevel.Default;
+        private WarehousePollutionLevel _warehouseNoisePollution = WarehousePollutionLevel.Default;
 
         public Setting(IMod mod) : base(mod)
         {
@@ -75,12 +86,58 @@ namespace IndustrialZones
             }
         }
 
+        [SettingsUISection(kSection, kSimulationGroup)]
+        public bool DisableWarehouseGroundPollution
+        {
+            get => _disableWarehouseGroundPollution;
+            set
+            {
+                if (_disableWarehouseGroundPollution != value)
+                {
+                    _disableWarehouseGroundPollution = value;
+                    WarehousePollutionSyncSystem.RequestSync();
+                }
+            }
+        }
+
+        [SettingsUISection(kSection, kSimulationGroup)]
+        public WarehousePollutionLevel WarehouseAirPollution
+        {
+            get => _warehouseAirPollution;
+            set
+            {
+                if (_warehouseAirPollution != value)
+                {
+                    _warehouseAirPollution = value;
+                    WarehousePollutionSyncSystem.RequestSync();
+                }
+            }
+        }
+
+        [SettingsUISection(kSection, kSimulationGroup)]
+        public WarehousePollutionLevel WarehouseNoisePollution
+        {
+            get => _warehouseNoisePollution;
+            set
+            {
+                if (_warehouseNoisePollution != value)
+                {
+                    _warehouseNoisePollution = value;
+                    WarehousePollutionSyncSystem.RequestSync();
+                }
+            }
+        }
+
         public override void SetDefaults()
         {
             _manufacturingMode = ZoneGroupDisplayMode.ByCategory;
             _warehouseMode = ZoneGroupDisplayMode.ByCategory;
             _includeGeneralBrushes = true;
+            _disableWarehouseGroundPollution = false;
+            _warehouseAirPollution = WarehousePollutionLevel.Default;
+            _warehouseNoisePollution = WarehousePollutionLevel.Default;
             IndustrialToolbarSyncSystem.RequestSync();
+            WarehousePollutionSyncSystem.RequestSync();
         }
     }
 }

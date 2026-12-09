@@ -2,7 +2,7 @@
 
 [![Paradox Mods](https://img.shields.io/badge/Paradox%20Mods-171051-blue.svg)](https://mods.paradoxplaza.com/mods/171051/Windows)
 [![Cities: Skylines II](https://img.shields.io/badge/Cities:%20Skylines%20II-Mod-orange.svg)](https://www.paradoxinteractive.com/games/cities-skylines-ii)
-[![Version](https://img.shields.io/badge/Version-1.1.0-green.svg)](https://mods.paradoxplaza.com/mods/171051/Windows)
+[![Version](https://img.shields.io/badge/Version-1.1.1-green.svg)](https://mods.paradoxplaza.com/mods/171051/Windows)
 [![License: All Rights Reserved](https://img.shields.io/badge/License-All%20Rights%20Reserved-red.svg)](LICENSE.md)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-kl09joker-yellow.svg)](https://buymeacoffee.com/kl09joker)
 
@@ -19,6 +19,9 @@ Open **Options → Mod Settings → Better Industrial Zoning** (from the Main Me
 - **Manufacturing Zones**: Choose `Hidden`, `General Only`, `By Category (Sectors)`, or `Specific Items (1 by 1)`.
 - **Warehouse Zones**: Independently choose `Hidden`, `General Only`, `By Category (Sectors)`, or `Specific Items (1 by 1)` — so you can mix them freely (for example, Manufacturing set to *1 by 1* and Warehouses set to *By Category*).
 - **Include General Brushes in Category / Item Modes**: Keep the general *Industrial (Manufacturing)* and *Industrial (Warehouses)* brushes visible alongside Category or Specific Items views.
+- **Disable Ground Pollution on Warehouses**: Optionally set ground pollution output to zero for all warehouse buildings (both existing and newly built; existing soil pollution fades out over time).
+- **Warehouse Air Pollution**: Independently set warehouse air pollution to `Default (Vanilla)`, `Low`, or `Zero`.
+- **Warehouse Noise Pollution**: Independently set warehouse noise pollution to `Default (Vanilla)`, `Low`, or `Zero`.
 
 ---
 

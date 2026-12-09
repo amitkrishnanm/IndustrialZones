@@ -43,6 +43,7 @@ namespace IndustrialZones
                 [setting.GetOptionTabLocaleID(Setting.kSection)] = "General",
                 [setting.GetOptionGroupLocaleID(Setting.kToolbarGroup)] = "Toolbar Display",
                 [setting.GetOptionGroupLocaleID(Setting.kFilterGroup)] = "Visible Zone Types",
+                [setting.GetOptionGroupLocaleID(Setting.kSimulationGroup)] = "Simulation",
 
                 [setting.GetOptionLabelLocaleID(nameof(Setting.ManufacturingMode))] = "Manufacturing Zones",
                 [setting.GetOptionDescLocaleID(nameof(Setting.ManufacturingMode))] =
@@ -59,7 +60,23 @@ namespace IndustrialZones
 
                 [setting.GetOptionLabelLocaleID(nameof(Setting.IncludeGeneralBrushes))] = "Include General Brushes in Category / Item Modes",
                 [setting.GetOptionDescLocaleID(nameof(Setting.IncludeGeneralBrushes))] =
-                    "When Manufacturing or Warehouse Zones is set to By Category or Specific Items (1 by 1), also keep its general brush visible."
+                    "When Manufacturing or Warehouse Zones is set to By Category or Specific Items (1 by 1), also keep its general brush visible.",
+
+                [setting.GetOptionLabelLocaleID(nameof(Setting.DisableWarehouseGroundPollution))] = "Disable Ground Pollution on Warehouses",
+                [setting.GetOptionDescLocaleID(nameof(Setting.DisableWarehouseGroundPollution))] =
+                    "Sets ground pollution output to zero for all warehouse buildings (both existing and newly built). Existing ground pollution in the soil fades out over time.",
+
+                [setting.GetOptionLabelLocaleID(nameof(Setting.WarehouseAirPollution))] = "Warehouse Air Pollution",
+                [setting.GetOptionDescLocaleID(nameof(Setting.WarehouseAirPollution))] =
+                    "Choose air pollution output for all warehouse buildings (both existing and newly built): Default (Vanilla), Low, or Zero.",
+
+                [setting.GetOptionLabelLocaleID(nameof(Setting.WarehouseNoisePollution))] = "Warehouse Noise Pollution",
+                [setting.GetOptionDescLocaleID(nameof(Setting.WarehouseNoisePollution))] =
+                    "Choose noise pollution output for all warehouse buildings (both existing and newly built): Default (Vanilla), Low, or Zero.",
+
+                [setting.GetEnumValueLocaleID(WarehousePollutionLevel.Default)] = "Default (Vanilla)",
+                [setting.GetEnumValueLocaleID(WarehousePollutionLevel.Low)] = "Low",
+                [setting.GetEnumValueLocaleID(WarehousePollutionLevel.Zero)] = "Zero"
             };
 
             RegisterSource(manager, entries);

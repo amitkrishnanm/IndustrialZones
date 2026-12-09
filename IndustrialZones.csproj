@@ -2,7 +2,7 @@
 
 	<PropertyGroup>
 		<Configurations>Debug;Release</Configurations>
-		<Version>1.0.1</Version>
+		<Version>1.0.2</Version>
 		<TargetFramework>net48</TargetFramework>
 		<NoStdLib>true</NoStdLib>
 		<PublishConfigurationPath>Properties\PublishConfiguration.xml</PublishConfigurationPath>

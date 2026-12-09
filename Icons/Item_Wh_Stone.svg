@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="paint0_linear_370_1220" x1="18.144" y1="15.668" x2="18.144" y2="30.493" gradientUnits="userSpaceOnUse"><stop stop-color="#8E8E8E" /><stop offset="1" stop-color="#6B6B6B" /></linearGradient>
+  </defs>
+  <rect x="4" y="4" width="56" height="56" rx="10" fill="#4374A8" stroke="#93C5FD" stroke-width="3"/>
+  <path d="M10 26L32 13l22 13v24H10V26z" fill="#EFF6FF"/>
+  <rect x="16" y="27" width="32" height="22" rx="3" fill="#FEF2F2" stroke="#A64A38" stroke-width="2.5"/>
+  <g transform="translate(20.5 27) scale(0.575)">
+    <path d="M9 22.1559L10.9384 27.5252L19.7386 30.493L25.2332 28.9595L27.2879 25.467V20.6895L20.6668 18.0394H16.5498L10.4969 15.668L9 22.1559Z" fill="url(#paint0_linear_370_1220)" />
+<path d="M10.4746 15.6382L15.3979 9.9091L21.4533 9L27.2857 9.9091L29.6872 12.7737L30.9566 16.8906L27.2857 20.9048L19.8581 19.1723L13.5627 20.9048L10.4746 15.6382Z" fill="#B0ACAC" />
+<path d="M25.124 28.9773L27.2855 25.2443V20.6643L30.9564 16.8906V22.1567L27.2855 27.4057L25.124 28.9773Z" fill="#505050" />
+  </g>
+</svg>

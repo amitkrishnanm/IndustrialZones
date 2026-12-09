@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Colossal;
+using Colossal.Localization;
 using Game.SceneFlow;
 
 namespace IndustrialZones
@@ -25,10 +26,51 @@ namespace IndustrialZones
                 entries[$"Assets.DESCRIPTION[{def.PrefabName}]"] = def.Description;
             }
 
+            RegisterSource(manager, entries);
+        }
+
+        public static void RegisterSettings(Setting setting)
+        {
+            var manager = GameManager.instance?.localizationManager;
+            if (manager == null || setting == null)
+            {
+                return;
+            }
+
+            var entries = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                [setting.GetSettingsLocaleID()] = "Better Industrial Zoning",
+                [setting.GetOptionTabLocaleID(Setting.kSection)] = "General",
+                [setting.GetOptionGroupLocaleID(Setting.kToolbarGroup)] = "Toolbar Display",
+                [setting.GetOptionGroupLocaleID(Setting.kFilterGroup)] = "Visible Zone Types",
+
+                [setting.GetOptionLabelLocaleID(nameof(Setting.ManufacturingMode))] = "Manufacturing Zones",
+                [setting.GetOptionDescLocaleID(nameof(Setting.ManufacturingMode))] =
+                    "Choose how Manufacturing brushes appear in the Industrial zoning toolbar: Hidden, General Only, By Category, or Specific Items (1 by 1). Can be mixed independently with Warehouse Zones.",
+
+                [setting.GetOptionLabelLocaleID(nameof(Setting.WarehouseMode))] = "Warehouse Zones",
+                [setting.GetOptionDescLocaleID(nameof(Setting.WarehouseMode))] =
+                    "Choose how Warehouse / storage brushes appear in the Industrial zoning toolbar: Hidden, General Only, By Category, or Specific Items (1 by 1). Can be mixed independently with Manufacturing Zones.",
+
+                [setting.GetEnumValueLocaleID(ZoneGroupDisplayMode.Hidden)] = "Hidden",
+                [setting.GetEnumValueLocaleID(ZoneGroupDisplayMode.GeneralOnly)] = "General Only",
+                [setting.GetEnumValueLocaleID(ZoneGroupDisplayMode.ByCategory)] = "By Category (Sectors)",
+                [setting.GetEnumValueLocaleID(ZoneGroupDisplayMode.ByItem)] = "Specific Items (1 by 1)",
+
+                [setting.GetOptionLabelLocaleID(nameof(Setting.IncludeGeneralBrushes))] = "Include General Brushes in Category / Item Modes",
+                [setting.GetOptionDescLocaleID(nameof(Setting.IncludeGeneralBrushes))] =
+                    "When Manufacturing or Warehouse Zones is set to By Category or Specific Items (1 by 1), also keep its general brush visible."
+            };
+
+            RegisterSource(manager, entries);
+        }
+
+        private static void RegisterSource(LocalizationManager manager, Dictionary<string, string> entries)
+        {
             var source = new DictionaryLocaleSource(entries);
             s_RegisteredSources.Add(source);
 
-            // Register under fallback locale so non-English clients also receive clean English zone titles
+            // Register under fallback locale so non-English clients also receive clean English strings
             manager.AddSource(manager.fallbackLocaleId, source);
             if (!string.Equals(manager.activeLocaleId, manager.fallbackLocaleId, StringComparison.OrdinalIgnoreCase))
             {

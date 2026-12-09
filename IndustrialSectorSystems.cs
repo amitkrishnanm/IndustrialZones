@@ -25,7 +25,7 @@ using Unity.Mathematics;
 namespace IndustrialZones
 {
     /// <summary>
-    /// Stores the specialization sector ID (1..6) per cell on a vanilla <see cref="Block"/>.
+    /// Stores the specialization sector ID (1..10) per cell on a vanilla <see cref="Block"/>.
     /// Safely skipped by CS2 deserialization if the mod is uninstalled.
     /// </summary>
     public struct IndustrialSectorCell : IBufferElementData, ISerializable
@@ -44,7 +44,7 @@ namespace IndustrialZones
     }
 
     /// <summary>
-    /// Tracks the enforced industrial sector ID (1..6) for a vanilla spawnable industrial building.
+    /// Tracks the enforced industrial sector ID (1..10) for a vanilla spawnable industrial building.
     /// Safely skipped by CS2 deserialization if the mod is uninstalled.
     /// </summary>
     public struct IndustrialBuildingSector : IComponentData, ISerializable
@@ -203,7 +203,7 @@ namespace IndustrialZones
             public ComponentLookup<ValidArea> ValidAreaLookup;
             public BufferLookup<Cell> CellLookup;
             public BufferLookup<IndustrialSectorCell> SectorCellLookup;
-            public FixedList32Bytes<int> SectorVotes; // Indices 0..7 -> count for sectorId 1..6
+            public FixedList512Bytes<int> SectorVotes; // Indices 1..N -> count for sectorId 1..N
 
             public bool Intersect(Bounds2 bounds)
             {
@@ -285,7 +285,7 @@ namespace IndustrialZones
                 CellLookup = cellLookup,
                 SectorCellLookup = sectorLookup
             };
-            for (int v = 0; v < 8; v++)
+            for (int v = 0; v <= ZoneCatalog.Definitions.Length; v++)
             {
                 iterator.SectorVotes.Add(0);
             }
@@ -310,9 +310,15 @@ namespace IndustrialZones
         public static bool IsBuildingCompatible(EntityManager em, Entity prefab, ZoneDefinition def)
         {
             bool isWarehouse = em.HasComponent<WarehouseData>(prefab);
+            if (!em.HasComponent<BuildingPropertyData>(prefab))
+            {
+                return false;
+            }
+
+            BuildingPropertyData bProp = em.GetComponentData<BuildingPropertyData>(prefab);
             if (def.IsWarehouseOnly)
             {
-                return isWarehouse;
+                return isWarehouse && (bProp.m_AllowedStored & def.AllowedMask) != Resource.NoResource;
             }
 
             if (isWarehouse)
@@ -320,12 +326,6 @@ namespace IndustrialZones
                 return false;
             }
 
-            if (!em.HasComponent<BuildingPropertyData>(prefab))
-            {
-                return false;
-            }
-
-            BuildingPropertyData bProp = em.GetComponentData<BuildingPropertyData>(prefab);
             return (bProp.m_AllowedManufactured & def.AllowedMask) != Resource.NoResource;
         }
 
@@ -1386,9 +1386,40 @@ namespace IndustrialZones
         private bool IsCompanyCompatible(Entity companyEntity, ZoneDefinition def)
         {
             bool isStorage = EntityManager.HasComponent<Game.Companies.StorageCompany>(companyEntity);
+            if (!EntityManager.HasComponent<PrefabRef>(companyEntity))
+            {
+                return false;
+            }
+
+            Entity companyPrefab = EntityManager.GetComponentData<PrefabRef>(companyEntity).m_Prefab;
+            if (companyPrefab == Entity.Null)
+            {
+                return false;
+            }
+
             if (def.IsWarehouseOnly)
             {
-                return isStorage;
+                if (!isStorage)
+                {
+                    return false;
+                }
+
+                if (EntityManager.HasComponent<StorageCompanyData>(companyPrefab))
+                {
+                    StorageCompanyData st = EntityManager.GetComponentData<StorageCompanyData>(companyPrefab);
+                    if ((st.m_StoredResources & def.AllowedMask) != Resource.NoResource)
+                    {
+                        return true;
+                    }
+                }
+
+                if (EntityManager.HasComponent<IndustrialProcessData>(companyPrefab))
+                {
+                    IndustrialProcessData storageProcess = EntityManager.GetComponentData<IndustrialProcessData>(companyPrefab);
+                    return (storageProcess.m_Output.m_Resource & def.AllowedMask) != Resource.NoResource;
+                }
+
+                return false;
             }
 
             if (isStorage || EntityManager.HasComponent<Game.Companies.ExtractorCompany>(companyEntity))
@@ -1396,13 +1427,7 @@ namespace IndustrialZones
                 return false;
             }
 
-            if (!EntityManager.HasComponent<PrefabRef>(companyEntity))
-            {
-                return false;
-            }
-
-            Entity companyPrefab = EntityManager.GetComponentData<PrefabRef>(companyEntity).m_Prefab;
-            if (companyPrefab == Entity.Null || !EntityManager.HasComponent<IndustrialProcessData>(companyPrefab))
+            if (!EntityManager.HasComponent<IndustrialProcessData>(companyPrefab))
             {
                 return false;
             }
@@ -1456,7 +1481,9 @@ namespace IndustrialZones
                 else
                 {
                     StorageCompanyData st = EntityManager.GetComponentData<StorageCompanyData>(prefab);
-                    if (st.m_StoredResources == Resource.NoResource)
+                    if (st.m_StoredResources == Resource.NoResource ||
+                        ((st.m_StoredResources & def.AllowedMask) == Resource.NoResource &&
+                         (outputRes & def.AllowedMask) == Resource.NoResource))
                     {
                         continue;
                     }

@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
+using Colossal.Serialization.Entities;
 using Game;
 using Game.Common;
 using Game.Economy;
 using Game.Prefabs;
+using Game.UI.InGame;
 using Game.Zones;
 using Unity.Collections;
 using Unity.Entities;
@@ -12,9 +14,9 @@ using AreaType = Game.Zones.AreaType;
 namespace IndustrialZones
 {
     /// <summary>
-    /// Registers the 6 specialized industrial ZonePrefab brushes inside the Zones -> Industrial toolbar.
-    /// Does not clone BuildingPrefabs: all placed zones and spawned buildings remain 100% vanilla prefabs
-    /// so saved cities remain completely safe even if the mod is later unsubscribed.
+    /// Registers all custom industrial ZonePrefab brushes (General, Category, and per-item)
+    /// so saved cities remain safe regardless of active toolbar display options, and lets
+    /// IndustrialToolbarSyncSystem control which brushes are currently shown in Zones -> Industrial.
     /// </summary>
     public partial class IndustrialZoneRegistrationSystem : GameSystemBase
     {
@@ -28,6 +30,7 @@ namespace IndustrialZones
 
         public ZoneType VanillaIndustrialZoneType { get; private set; }
         public Entity VanillaIndustrialZoneEntity { get; private set; }
+        public Entity IndustrialCategoryEntity { get; private set; }
         public bool IsReady { get; private set; }
 
         protected override void OnCreate()
@@ -83,6 +86,18 @@ namespace IndustrialZones
                 RefreshZoneTypeCache();
             }
             return m_ZoneIndexToSectorId.TryGetValue(zoneType.m_Index, out sectorId);
+        }
+
+        public bool TryGetCustomZoneEntity(string prefabName, out Entity entity)
+        {
+            entity = Entity.Null;
+            if (!m_CustomZones.TryGetValue(prefabName, out var customZone) || customZone == null)
+            {
+                return false;
+            }
+
+            entity = m_PrefabSystem.GetEntity(customZone);
+            return entity != Entity.Null;
         }
 
         private void TryCreateCustomZones()
@@ -168,6 +183,11 @@ namespace IndustrialZones
             VanillaIndustrialZoneEntity = vanillaEnt;
             VanillaIndustrialZoneType = vanillaData.m_ZoneType;
 
+            if (m_TemplateZone.TryGet<UIObject>(out var templateUi) && templateUi.m_Group != null)
+            {
+                IndustrialCategoryEntity = m_PrefabSystem.GetEntity(templateUi.m_Group);
+            }
+
             m_ZoneIndexToSectorId.Clear();
             bool allResolved = true;
             for (int i = 0; i < ZoneCatalog.Definitions.Length; i++)
@@ -199,6 +219,7 @@ namespace IndustrialZones
             if (allResolved && m_ZoneIndexToSectorId.Count > 0)
             {
                 IsReady = true;
+                IndustrialToolbarSyncSystem.RequestSync();
                 Mod.log.Info($"Cached {m_ZoneIndexToSectorId.Count} custom zone types mapped cleanly to vanilla Industrial Manufacturing (index {VanillaIndustrialZoneType.m_Index}).");
             }
         }
@@ -237,6 +258,104 @@ namespace IndustrialZones
             }
 
             return bestMatch;
+        }
+    }
+
+    /// <summary>
+    /// Synchronizes which Better Industrial Zoning brushes appear in the Zones -> Industrial toolbar
+    /// based on Mod.Settings and notifies ToolbarUISystem to refresh on change.
+    /// </summary>
+    public partial class IndustrialToolbarSyncSystem : GameSystemBase
+    {
+        private static volatile bool s_SyncRequested = true;
+
+        private IndustrialZoneRegistrationSystem m_RegistrationSystem;
+        private UniqueAssetTrackingSystem m_UniqueAssetTrackingSystem;
+
+        public static void RequestSync()
+        {
+            s_SyncRequested = true;
+        }
+
+        protected override void OnCreate()
+        {
+            base.OnCreate();
+            m_RegistrationSystem = World.GetOrCreateSystemManaged<IndustrialZoneRegistrationSystem>();
+            m_UniqueAssetTrackingSystem = World.GetOrCreateSystemManaged<UniqueAssetTrackingSystem>();
+        }
+
+        protected override void OnGameLoaded(Context serializationContext)
+        {
+            s_SyncRequested = true;
+        }
+
+        protected override void OnUpdate()
+        {
+            if (!s_SyncRequested || m_RegistrationSystem == null || !m_RegistrationSystem.IsReady)
+            {
+                return;
+            }
+
+            Entity categoryEntity = m_RegistrationSystem.IndustrialCategoryEntity;
+            if (categoryEntity == Entity.Null || !EntityManager.HasBuffer<UIGroupElement>(categoryEntity))
+            {
+                return;
+            }
+
+            s_SyncRequested = false;
+
+            DynamicBuffer<UIGroupElement> groupBuffer = EntityManager.GetBuffer<UIGroupElement>(categoryEntity);
+            var desiredEntities = new HashSet<Entity>();
+            var allCustomEntities = new HashSet<Entity>();
+
+            Setting settings = Mod.Settings;
+            for (int i = 0; i < ZoneCatalog.Definitions.Length; i++)
+            {
+                ZoneDefinition def = ZoneCatalog.Definitions[i];
+                if (!m_RegistrationSystem.TryGetCustomZoneEntity(def.PrefabName, out Entity zoneEntity))
+                {
+                    continue;
+                }
+
+                allCustomEntities.Add(zoneEntity);
+                if (ZoneCatalog.ShouldShowInToolbar(def, settings))
+                {
+                    desiredEntities.Add(zoneEntity);
+                }
+            }
+
+            bool changed = false;
+            var presentDesired = new HashSet<Entity>();
+
+            for (int i = groupBuffer.Length - 1; i >= 0; i--)
+            {
+                Entity elem = groupBuffer[i].m_Prefab;
+                if (!allCustomEntities.Contains(elem))
+                {
+                    continue;
+                }
+
+                if (!desiredEntities.Contains(elem) || !presentDesired.Add(elem))
+                {
+                    groupBuffer.RemoveAt(i);
+                    changed = true;
+                }
+            }
+
+            foreach (Entity desired in desiredEntities)
+            {
+                if (!presentDesired.Contains(desired))
+                {
+                    groupBuffer.Add(new UIGroupElement(desired));
+                    changed = true;
+                }
+            }
+
+            if (changed)
+            {
+                m_UniqueAssetTrackingSystem?.EventUniqueAssetStatusChanged?.Invoke(Entity.Null, false);
+                Mod.log.Info($"Synced Industrial toolbar visibility: {desiredEntities.Count} custom brush(es) visible (mfg={settings?.ManufacturingMode}, wh={settings?.WarehouseMode}).");
+            }
         }
     }
 }

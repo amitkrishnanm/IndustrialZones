@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <rect x="4" y="4" width="56" height="56" rx="10" fill="#6B3D82" stroke="#D8B4FE" stroke-width="3"/>
+  <path d="M12 20V14l9 4v-4l9 4V9h5v9l6 3v2H12z" fill="#FFF7ED" opacity="0.95"/>
+  <rect x="37" y="8" width="4" height="10" rx="1" fill="#FFF7ED" opacity="0.95"/>
+  <circle cx="32" cy="36.5" r="18.5" fill="#F8FAFC" stroke="#D8B4FE" stroke-width="2.5"/>
+  <g transform="translate(18 22.5) scale(0.7778)">
+    <g id="Petrochemicals"><g id="ResourceCrudeOil" transform="translate(8.472 4.212)"><path id="Path_688" data-name="Path 688" d="M6056.582-5254.055s-9.047,11.5-9.047,18.395,4.282,9.182,9.047,9.182,10.009-2.288,10.009-9.182S6056.582-5254.055,6056.582-5254.055Z" transform="translate(-6047.535 5254.055)" fill="#ea912b" /><circle id="Ellipse_297" data-name="Ellipse 297" cx="6.023" cy="6.023" r="6.023" transform="translate(0.927 13.487)" fill="#fcb460" /><circle id="Ellipse_298" data-name="Ellipse 298" cx="3.243" cy="3.243" r="3.243" transform="translate(2.78 16.267)" fill="#ffddba" /></g></g>
+  </g>
+</svg>

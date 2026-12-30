@@ -1251,6 +1251,28 @@ namespace IndustrialZones
     /// </summary>
     public partial class IndustrialSectorEnforcementSystem : GameSystemBase
     {
+        private struct PendingEviction
+        {
+            public Entity Building;
+            public Entity Renter;
+        }
+
+        private struct PendingReplacement
+        {
+            public Entity Building;
+            public ZoneDefinition Definition;
+            public BuildingPropertyData BuildingProperty;
+        }
+
+        private struct CachedCompanyPrefab
+        {
+            public Entity Prefab;
+            public EntityArchetype Archetype;
+            public Resource OutputResource;
+            public Resource StoredResources;
+            public int ResourceIndex;
+        }
+
         private PropertyProcessingSystem _propertyProcessingSystem;
         private IndustrialDemandSystem _industrialDemandSystem;
         private ResourceSystem _resourceSystem;
@@ -1258,6 +1280,15 @@ namespace IndustrialZones
         private EntityQuery _industrialCompanyPrefabQuery;
         private EntityQuery _storageCompanyPrefabQuery;
         private uint _rngState = 1337u;
+        private bool _forceFullScan = true;
+        private bool _prefabCacheBuilt;
+
+        private readonly List<PendingEviction> _pendingEvictions = new List<PendingEviction>();
+        private readonly List<PendingReplacement> _pendingReplacements = new List<PendingReplacement>();
+        private readonly List<CachedCompanyPrefab> _cachedIndustrialPrefabs = new List<CachedCompanyPrefab>();
+        private readonly List<CachedCompanyPrefab> _cachedStoragePrefabs = new List<CachedCompanyPrefab>();
+        private readonly List<(Entity Prefab, EntityArchetype Arch, int Weight)> _matchesScratch = new List<(Entity, EntityArchetype, int)>();
+        private readonly List<(Entity Prefab, EntityArchetype Arch, int Weight)> _fallbackMatchesScratch = new List<(Entity, EntityArchetype, int)>();
 
         protected override void OnCreate()
         {
@@ -1272,7 +1303,7 @@ namespace IndustrialZones
                 {
                     ComponentType.ReadOnly<IndustrialBuildingSector>(),
                     ComponentType.ReadOnly<Building>(),
-                    ComponentType.ReadWrite<Renter>(),
+                    ComponentType.ReadOnly<Renter>(),
                     ComponentType.ReadOnly<PrefabRef>()
                 },
                 None = new[]
@@ -1301,9 +1332,172 @@ namespace IndustrialZones
             RequireForUpdate(_sectorBuildingQuery);
         }
 
+        protected override void OnGameLoaded(Context serializationContext)
+        {
+            base.OnGameLoaded(serializationContext);
+            _forceFullScan = true;
+            _prefabCacheBuilt = false;
+            _cachedIndustrialPrefabs.Clear();
+            _cachedStoragePrefabs.Clear();
+        }
+
         protected override void OnUpdate()
         {
             if (_propertyProcessingSystem == null || !_propertyProcessingSystem.Enabled)
+            {
+                return;
+            }
+
+            _pendingEvictions.Clear();
+            _pendingReplacements.Clear();
+
+            ComponentTypeHandle<IndustrialBuildingSector> sectorTypeHandle = GetComponentTypeHandle<IndustrialBuildingSector>(true);
+            ComponentTypeHandle<PrefabRef> buildingPrefabTypeHandle = GetComponentTypeHandle<PrefabRef>(true);
+            BufferTypeHandle<Renter> renterTypeHandle = GetBufferTypeHandle<Renter>(true);
+            EntityTypeHandle entityTypeHandle = GetEntityTypeHandle();
+            uint lastVersion = LastSystemVersion;
+            bool forceFullScan = _forceFullScan;
+            _forceFullScan = false;
+
+            bool lookupsInitialized = false;
+            ComponentLookup<BuildingPropertyData> buildingPropLookup = default;
+            ComponentLookup<CompanyData> companyLookup = default;
+            ComponentLookup<Game.Companies.StorageCompany> storageCompanyLookup = default;
+            ComponentLookup<Game.Companies.ExtractorCompany> extractorCompanyLookup = default;
+            ComponentLookup<PrefabRef> prefabRefLookup = default;
+            ComponentLookup<StorageCompanyData> storageDataLookup = default;
+            ComponentLookup<IndustrialProcessData> processDataLookup = default;
+
+            using (NativeArray<ArchetypeChunk> chunks = _sectorBuildingQuery.ToArchetypeChunkArray(Allocator.Temp))
+            {
+                for (int c = 0; c < chunks.Length; c++)
+                {
+                    ArchetypeChunk chunk = chunks[c];
+                    if (!forceFullScan &&
+                        !chunk.DidChange(ref renterTypeHandle, lastVersion) &&
+                        !chunk.DidChange(ref sectorTypeHandle, lastVersion) &&
+                        !chunk.DidChange(ref buildingPrefabTypeHandle, lastVersion))
+                    {
+                        continue;
+                    }
+
+                    if (!lookupsInitialized)
+                    {
+                        buildingPropLookup = GetComponentLookup<BuildingPropertyData>(true);
+                        companyLookup = GetComponentLookup<CompanyData>(true);
+                        storageCompanyLookup = GetComponentLookup<Game.Companies.StorageCompany>(true);
+                        extractorCompanyLookup = GetComponentLookup<Game.Companies.ExtractorCompany>(true);
+                        prefabRefLookup = GetComponentLookup<PrefabRef>(true);
+                        storageDataLookup = GetComponentLookup<StorageCompanyData>(true);
+                        processDataLookup = GetComponentLookup<IndustrialProcessData>(true);
+                        lookupsInitialized = true;
+                    }
+
+                    NativeArray<Entity> entities = chunk.GetNativeArray(entityTypeHandle);
+                    NativeArray<IndustrialBuildingSector> sectors = chunk.GetNativeArray(ref sectorTypeHandle);
+                    NativeArray<PrefabRef> prefabRefs = chunk.GetNativeArray(ref buildingPrefabTypeHandle);
+                    BufferAccessor<Renter> renterAccessor = chunk.GetBufferAccessor(ref renterTypeHandle);
+
+                    for (int i = 0; i < chunk.Count; i++)
+                    {
+                        if (!ZoneCatalog.TryGetDefinition(sectors[i].m_SectorId, out ZoneDefinition def))
+                        {
+                            continue;
+                        }
+
+                        Entity buildingPrefab = prefabRefs[i].m_Prefab;
+                        if (buildingPrefab == Entity.Null || !buildingPropLookup.TryGetComponent(buildingPrefab, out BuildingPropertyData bProp))
+                        {
+                            continue;
+                        }
+
+                        DynamicBuffer<Renter> renters = renterAccessor[i];
+                        if (renters.Length == 0)
+                        {
+                            continue;
+                        }
+
+                        Entity building = entities[i];
+                        bool evictedAny = false;
+                        bool hasValidCompany = false;
+
+                        for (int r = renters.Length - 1; r >= 0; r--)
+                        {
+                            Entity renter = renters[r].m_Renter;
+                            if (!companyLookup.HasComponent(renter))
+                            {
+                                continue;
+                            }
+
+                            if (IsCompanyCompatible(
+                                    renter,
+                                    def,
+                                    ref storageCompanyLookup,
+                                    ref extractorCompanyLookup,
+                                    ref prefabRefLookup,
+                                    ref storageDataLookup,
+                                    ref processDataLookup))
+                            {
+                                hasValidCompany = true;
+                                continue;
+                            }
+
+                            _pendingEvictions.Add(new PendingEviction
+                            {
+                                Building = building,
+                                Renter = renter
+                            });
+                            evictedAny = true;
+                        }
+
+                        if (evictedAny && !hasValidCompany)
+                        {
+                            _pendingReplacements.Add(new PendingReplacement
+                            {
+                                Building = building,
+                                Definition = def,
+                                BuildingProperty = bProp
+                            });
+                        }
+                    }
+                }
+            }
+
+            if (_pendingEvictions.Count == 0)
+            {
+                return;
+            }
+
+            for (int i = 0; i < _pendingEvictions.Count; i++)
+            {
+                PendingEviction ev = _pendingEvictions[i];
+                if (EntityManager.Exists(ev.Building) && EntityManager.HasBuffer<Renter>(ev.Building))
+                {
+                    DynamicBuffer<Renter> renters = EntityManager.GetBuffer<Renter>(ev.Building);
+                    for (int r = renters.Length - 1; r >= 0; r--)
+                    {
+                        if (renters[r].m_Renter == ev.Renter)
+                        {
+                            renters.RemoveAt(r);
+                            break;
+                        }
+                    }
+                }
+
+                if (EntityManager.Exists(ev.Renter))
+                {
+                    if (EntityManager.HasComponent<PropertyRenter>(ev.Renter))
+                    {
+                        EntityManager.RemoveComponent<PropertyRenter>(ev.Renter);
+                    }
+                    if (!EntityManager.HasComponent<Deleted>(ev.Renter))
+                    {
+                        EntityManager.AddComponentData(ev.Renter, default(Deleted));
+                    }
+                }
+            }
+
+            if (_pendingReplacements.Count == 0)
             {
                 return;
             }
@@ -1317,85 +1511,45 @@ namespace IndustrialZones
             rDeps.Complete();
 
             ResourcePrefabs resourcePrefabs = _resourceSystem.GetPrefabs();
+            EnsureCompanyPrefabCache(resourcePrefabs);
 
-            using NativeArray<Entity> buildings = _sectorBuildingQuery.ToEntityArray(Allocator.Temp);
-            for (int i = 0; i < buildings.Length; i++)
+            for (int i = 0; i < _pendingReplacements.Count; i++)
             {
-                Entity building = buildings[i];
-                IndustrialBuildingSector sector = EntityManager.GetComponentData<IndustrialBuildingSector>(building);
-                if (!ZoneCatalog.TryGetDefinition(sector.m_SectorId, out ZoneDefinition def))
+                PendingReplacement req = _pendingReplacements[i];
+                if (!EntityManager.Exists(req.Building))
                 {
                     continue;
                 }
 
-                PrefabRef bPrefabRef = EntityManager.GetComponentData<PrefabRef>(building);
-                if (bPrefabRef.m_Prefab == Entity.Null ||
-                    !EntityManager.HasComponent<BuildingPropertyData>(bPrefabRef.m_Prefab))
+                Entity replacementCompany = CreateMatchingCompany(req.Definition, req.BuildingProperty, indDemands, storageDemands);
+                if (replacementCompany != Entity.Null)
                 {
-                    continue;
-                }
-
-                BuildingPropertyData bProp = EntityManager.GetComponentData<BuildingPropertyData>(bPrefabRef.m_Prefab);
-                DynamicBuffer<Renter> renters = EntityManager.GetBuffer<Renter>(building);
-
-                bool evictedAny = false;
-                bool hasValidCompany = false;
-
-                for (int r = renters.Length - 1; r >= 0; r--)
-                {
-                    Entity renter = renters[r].m_Renter;
-                    if (!EntityManager.Exists(renter) || !EntityManager.HasComponent<CompanyData>(renter))
+                    rentQueue.Enqueue(new RentAction
                     {
-                        continue;
-                    }
-
-                    if (IsCompanyCompatible(renter, def))
-                    {
-                        hasValidCompany = true;
-                        continue;
-                    }
-
-                    renters.RemoveAt(r);
-                    if (EntityManager.HasComponent<PropertyRenter>(renter))
-                    {
-                        EntityManager.RemoveComponent<PropertyRenter>(renter);
-                    }
-                    if (!EntityManager.HasComponent<Deleted>(renter))
-                    {
-                        EntityManager.AddComponentData(renter, default(Deleted));
-                    }
-                    evictedAny = true;
-                }
-
-                if (evictedAny && !hasValidCompany)
-                {
-                    Entity replacementCompany = CreateMatchingCompany(def, bProp, indDemands, storageDemands, resourcePrefabs);
-                    if (replacementCompany != Entity.Null)
-                    {
-                        rentQueue.Enqueue(new RentAction
-                        {
-                            m_Property = building,
-                            m_Renter = replacementCompany,
-                            m_Flags = def.IsWarehouseOnly ? RentActionFlags.Storage : default
-                        });
-                    }
+                        m_Property = req.Building,
+                        m_Renter = replacementCompany,
+                        m_Flags = req.Definition.IsWarehouseOnly ? RentActionFlags.Storage : default
+                    });
                 }
             }
         }
 
-        private bool IsCompanyCompatible(Entity companyEntity, ZoneDefinition def)
+        private static bool IsCompanyCompatible(
+            Entity companyEntity,
+            ZoneDefinition def,
+            ref ComponentLookup<Game.Companies.StorageCompany> storageCompanyLookup,
+            ref ComponentLookup<Game.Companies.ExtractorCompany> extractorCompanyLookup,
+            ref ComponentLookup<PrefabRef> prefabRefLookup,
+            ref ComponentLookup<StorageCompanyData> storageDataLookup,
+            ref ComponentLookup<IndustrialProcessData> processDataLookup)
         {
-            bool isStorage = EntityManager.HasComponent<Game.Companies.StorageCompany>(companyEntity);
-            if (!EntityManager.HasComponent<PrefabRef>(companyEntity))
+            if (!prefabRefLookup.TryGetComponent(companyEntity, out PrefabRef cPrefabRef) || cPrefabRef.m_Prefab == Entity.Null)
             {
                 return false;
             }
 
-            Entity companyPrefab = EntityManager.GetComponentData<PrefabRef>(companyEntity).m_Prefab;
-            if (companyPrefab == Entity.Null)
-            {
-                return false;
-            }
+            Entity companyPrefab = cPrefabRef.m_Prefab;
+            bool isStorage = storageCompanyLookup.HasComponent(companyEntity);
 
             if (def.IsWarehouseOnly)
             {
@@ -1404,67 +1558,47 @@ namespace IndustrialZones
                     return false;
                 }
 
-                if (EntityManager.HasComponent<StorageCompanyData>(companyPrefab))
+                if (storageDataLookup.TryGetComponent(companyPrefab, out StorageCompanyData st) &&
+                    (st.m_StoredResources & def.AllowedMask) != Resource.NoResource)
                 {
-                    StorageCompanyData st = EntityManager.GetComponentData<StorageCompanyData>(companyPrefab);
-                    if ((st.m_StoredResources & def.AllowedMask) != Resource.NoResource)
-                    {
-                        return true;
-                    }
+                    return true;
                 }
 
-                if (EntityManager.HasComponent<IndustrialProcessData>(companyPrefab))
-                {
-                    IndustrialProcessData storageProcess = EntityManager.GetComponentData<IndustrialProcessData>(companyPrefab);
-                    return (storageProcess.m_Output.m_Resource & def.AllowedMask) != Resource.NoResource;
-                }
-
-                return false;
+                return processDataLookup.TryGetComponent(companyPrefab, out IndustrialProcessData storageProcess) &&
+                       (storageProcess.m_Output.m_Resource & def.AllowedMask) != Resource.NoResource;
             }
 
-            if (isStorage || EntityManager.HasComponent<Game.Companies.ExtractorCompany>(companyEntity))
+            if (isStorage || extractorCompanyLookup.HasComponent(companyEntity))
             {
                 return false;
             }
 
-            if (!EntityManager.HasComponent<IndustrialProcessData>(companyPrefab))
-            {
-                return false;
-            }
-
-            IndustrialProcessData process = EntityManager.GetComponentData<IndustrialProcessData>(companyPrefab);
-            return (process.m_Output.m_Resource & def.AllowedMask) != Resource.NoResource;
+            return processDataLookup.TryGetComponent(companyPrefab, out IndustrialProcessData process) &&
+                   (process.m_Output.m_Resource & def.AllowedMask) != Resource.NoResource;
         }
 
-        private Entity CreateMatchingCompany(
-            ZoneDefinition def,
-            BuildingPropertyData bProp,
-            NativeArray<int> indDemands,
-            NativeArray<int> storageDemands,
-            ResourcePrefabs resourcePrefabs)
+        private void EnsureCompanyPrefabCache(ResourcePrefabs resourcePrefabs)
         {
-            EntityQuery prefabQuery = def.IsWarehouseOnly ? _storageCompanyPrefabQuery : _industrialCompanyPrefabQuery;
-            using NativeArray<Entity> prefabs = prefabQuery.ToEntityArray(Allocator.Temp);
-            List<(Entity Prefab, ArchetypeData Arch, int Weight)> matches = new List<(Entity, ArchetypeData, int)>();
-            List<(Entity Prefab, ArchetypeData Arch, int Weight)> fallbackMatches = new List<(Entity, ArchetypeData, int)>();
-
-            for (int i = 0; i < prefabs.Length; i++)
+            if (_prefabCacheBuilt)
             {
-                Entity prefab = prefabs[i];
-                if (!EntityManager.IsComponentEnabled<PrefabData>(prefab))
-                {
-                    continue;
-                }
+                return;
+            }
 
-                IndustrialProcessData process = EntityManager.GetComponentData<IndustrialProcessData>(prefab);
-                Resource outputRes = process.m_Output.m_Resource;
-                if (outputRes == Resource.NoResource)
-                {
-                    continue;
-                }
+            _cachedIndustrialPrefabs.Clear();
+            _cachedStoragePrefabs.Clear();
 
-                if (!def.IsWarehouseOnly)
+            using (NativeArray<Entity> indPrefabs = _industrialCompanyPrefabQuery.ToEntityArray(Allocator.Temp))
+            {
+                for (int i = 0; i < indPrefabs.Length; i++)
                 {
+                    Entity prefab = indPrefabs[i];
+                    IndustrialProcessData process = EntityManager.GetComponentData<IndustrialProcessData>(prefab);
+                    Resource outputRes = process.m_Output.m_Resource;
+                    if (outputRes == Resource.NoResource)
+                    {
+                        continue;
+                    }
+
                     Entity resPrefab = resourcePrefabs[outputRes];
                     if (resPrefab != Entity.Null &&
                         EntityManager.HasComponent<ResourceData>(resPrefab) &&
@@ -1473,39 +1607,94 @@ namespace IndustrialZones
                         continue;
                     }
 
-                    if ((outputRes & def.AllowedMask) == Resource.NoResource)
+                    _cachedIndustrialPrefabs.Add(new CachedCompanyPrefab
                     {
-                        continue;
-                    }
-                }
-                else
-                {
-                    StorageCompanyData st = EntityManager.GetComponentData<StorageCompanyData>(prefab);
-                    if (st.m_StoredResources == Resource.NoResource ||
-                        ((st.m_StoredResources & def.AllowedMask) == Resource.NoResource &&
-                         (outputRes & def.AllowedMask) == Resource.NoResource))
-                    {
-                        continue;
-                    }
-                }
-
-                ArchetypeData arch = EntityManager.GetComponentData<ArchetypeData>(prefab);
-                int resIdx = EconomyUtils.GetResourceIndex(outputRes);
-                NativeArray<int> demands = def.IsWarehouseOnly ? storageDemands : indDemands;
-                int weight = (resIdx >= 0 && resIdx < demands.Length) ? math.max(1, demands[resIdx]) : 1;
-
-                Resource bAllowed = def.IsWarehouseOnly ? bProp.m_AllowedStored : bProp.m_AllowedManufactured;
-                if (bAllowed == Resource.NoResource || (outputRes & bAllowed) != Resource.NoResource)
-                {
-                    matches.Add((prefab, arch, weight));
-                }
-                else
-                {
-                    fallbackMatches.Add((prefab, arch, weight));
+                        Prefab = prefab,
+                        Archetype = EntityManager.GetComponentData<ArchetypeData>(prefab).m_Archetype,
+                        OutputResource = outputRes,
+                        StoredResources = Resource.NoResource,
+                        ResourceIndex = EconomyUtils.GetResourceIndex(outputRes)
+                    });
                 }
             }
 
-            List<(Entity Prefab, ArchetypeData Arch, int Weight)> pool = matches.Count > 0 ? matches : fallbackMatches;
+            using (NativeArray<Entity> stPrefabs = _storageCompanyPrefabQuery.ToEntityArray(Allocator.Temp))
+            {
+                for (int i = 0; i < stPrefabs.Length; i++)
+                {
+                    Entity prefab = stPrefabs[i];
+                    IndustrialProcessData process = EntityManager.GetComponentData<IndustrialProcessData>(prefab);
+                    Resource outputRes = process.m_Output.m_Resource;
+                    StorageCompanyData st = EntityManager.GetComponentData<StorageCompanyData>(prefab);
+                    if (outputRes == Resource.NoResource || st.m_StoredResources == Resource.NoResource)
+                    {
+                        continue;
+                    }
+
+                    _cachedStoragePrefabs.Add(new CachedCompanyPrefab
+                    {
+                        Prefab = prefab,
+                        Archetype = EntityManager.GetComponentData<ArchetypeData>(prefab).m_Archetype,
+                        OutputResource = outputRes,
+                        StoredResources = st.m_StoredResources,
+                        ResourceIndex = EconomyUtils.GetResourceIndex(outputRes)
+                    });
+                }
+            }
+
+            _prefabCacheBuilt = true;
+        }
+
+        private Entity CreateMatchingCompany(
+            ZoneDefinition def,
+            BuildingPropertyData bProp,
+            NativeArray<int> indDemands,
+            NativeArray<int> storageDemands)
+        {
+            List<CachedCompanyPrefab> sourcePrefabs = def.IsWarehouseOnly ? _cachedStoragePrefabs : _cachedIndustrialPrefabs;
+            NativeArray<int> demands = def.IsWarehouseOnly ? storageDemands : indDemands;
+            Resource bAllowed = def.IsWarehouseOnly ? bProp.m_AllowedStored : bProp.m_AllowedManufactured;
+
+            _matchesScratch.Clear();
+            _fallbackMatchesScratch.Clear();
+
+            for (int i = 0; i < sourcePrefabs.Count; i++)
+            {
+                CachedCompanyPrefab entry = sourcePrefabs[i];
+                if (!EntityManager.IsComponentEnabled<PrefabData>(entry.Prefab))
+                {
+                    continue;
+                }
+
+                if (!def.IsWarehouseOnly)
+                {
+                    if ((entry.OutputResource & def.AllowedMask) == Resource.NoResource)
+                    {
+                        continue;
+                    }
+                }
+                else if ((entry.StoredResources & def.AllowedMask) == Resource.NoResource &&
+                         (entry.OutputResource & def.AllowedMask) == Resource.NoResource)
+                {
+                    continue;
+                }
+
+                int weight = (entry.ResourceIndex >= 0 && entry.ResourceIndex < demands.Length)
+                    ? math.max(1, demands[entry.ResourceIndex])
+                    : 1;
+
+                if (bAllowed == Resource.NoResource || (entry.OutputResource & bAllowed) != Resource.NoResource)
+                {
+                    _matchesScratch.Add((entry.Prefab, entry.Archetype, weight));
+                }
+                else
+                {
+                    _fallbackMatchesScratch.Add((entry.Prefab, entry.Archetype, weight));
+                }
+            }
+
+            List<(Entity Prefab, EntityArchetype Arch, int Weight)> pool =
+                _matchesScratch.Count > 0 ? _matchesScratch : _fallbackMatchesScratch;
             if (pool.Count == 0)
             {
                 return Entity.Null;
@@ -1520,7 +1709,7 @@ namespace IndustrialZones
             _rngState = _rngState * 1664525u + 1013904223u;
             int roll = (int)(_rngState % (uint)math.max(1, totalWeight));
             int cumulative = 0;
-            (Entity Prefab, ArchetypeData Arch, int Weight) chosen = pool[0];
+            (Entity Prefab, EntityArchetype Arch, int Weight) chosen = pool[0];
 
             for (int i = 0; i < pool.Count; i++)
             {
@@ -1532,7 +1721,7 @@ namespace IndustrialZones
                 }
             }
 
-            Entity company = EntityManager.CreateEntity(chosen.Arch.m_Archetype);
+            Entity company = EntityManager.CreateEntity(chosen.Arch);
             EntityManager.SetComponentData(company, new PrefabRef { m_Prefab = chosen.Prefab });
             return company;
         }

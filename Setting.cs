@@ -12,6 +12,15 @@ namespace IndustrialZones
         ByItem
     }
 
+    public enum ManufacturingDisplayMode
+    {
+        Hidden,
+        GeneralOnly,
+        LightAndHeavy,
+        ByCategory,
+        ByItem
+    }
+
     public enum WarehousePollutionLevel
     {
         Default,
@@ -32,12 +41,14 @@ namespace IndustrialZones
         public const string kFilterGroup = "Filters";
         public const string kSimulationGroup = "Simulation";
 
-        private ZoneGroupDisplayMode _manufacturingMode = ZoneGroupDisplayMode.ByCategory;
+        private ManufacturingDisplayMode _manufacturingMode = ManufacturingDisplayMode.ByCategory;
         private ZoneGroupDisplayMode _warehouseMode = ZoneGroupDisplayMode.ByCategory;
         private bool _includeGeneralBrushes = true;
+        private bool _includeLightHeavyManufacturing = true;
         private bool _disableWarehouseGroundPollution;
         private WarehousePollutionLevel _warehouseAirPollution = WarehousePollutionLevel.Default;
         private WarehousePollutionLevel _warehouseNoisePollution = WarehousePollutionLevel.Default;
+        private WarehousePollutionLevel _lightManufacturingPollution = WarehousePollutionLevel.Low;
 
         public Setting(IMod mod) : base(mod)
         {
@@ -45,7 +56,7 @@ namespace IndustrialZones
         }
 
         [SettingsUISection(kSection, kToolbarGroup)]
-        public ZoneGroupDisplayMode ManufacturingMode
+        public ManufacturingDisplayMode ManufacturingMode
         {
             get => _manufacturingMode;
             set
@@ -81,6 +92,20 @@ namespace IndustrialZones
                 if (_includeGeneralBrushes != value)
                 {
                     _includeGeneralBrushes = value;
+                    IndustrialToolbarSyncSystem.RequestSync();
+                }
+            }
+        }
+
+        [SettingsUISection(kSection, kFilterGroup)]
+        public bool IncludeLightHeavyManufacturing
+        {
+            get => _includeLightHeavyManufacturing;
+            set
+            {
+                if (_includeLightHeavyManufacturing != value)
+                {
+                    _includeLightHeavyManufacturing = value;
                     IndustrialToolbarSyncSystem.RequestSync();
                 }
             }
@@ -128,16 +153,33 @@ namespace IndustrialZones
             }
         }
 
+        [SettingsUISection(kSection, kSimulationGroup)]
+        public WarehousePollutionLevel LightManufacturingPollution
+        {
+            get => _lightManufacturingPollution;
+            set
+            {
+                if (_lightManufacturingPollution != value)
+                {
+                    _lightManufacturingPollution = value;
+                    LightManufacturingPollutionSyncSystem.RequestSync();
+                }
+            }
+        }
+
         public override void SetDefaults()
         {
-            _manufacturingMode = ZoneGroupDisplayMode.ByCategory;
+            _manufacturingMode = ManufacturingDisplayMode.ByCategory;
             _warehouseMode = ZoneGroupDisplayMode.ByCategory;
             _includeGeneralBrushes = true;
+            _includeLightHeavyManufacturing = true;
             _disableWarehouseGroundPollution = false;
             _warehouseAirPollution = WarehousePollutionLevel.Default;
             _warehouseNoisePollution = WarehousePollutionLevel.Default;
+            _lightManufacturingPollution = WarehousePollutionLevel.Low;
             IndustrialToolbarSyncSystem.RequestSync();
             WarehousePollutionSyncSystem.RequestSync();
+            LightManufacturingPollutionSyncSystem.RequestSync();
         }
     }
 }

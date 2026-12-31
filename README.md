@@ -2,7 +2,7 @@
 
 [![Paradox Mods](https://img.shields.io/badge/Paradox%20Mods-171051-blue.svg)](https://mods.paradoxplaza.com/mods/171051/Windows)
 [![Cities: Skylines II](https://img.shields.io/badge/Cities:%20Skylines%20II-Mod-orange.svg)](https://www.paradoxinteractive.com/games/cities-skylines-ii)
-[![Version](https://img.shields.io/badge/Version-1.1.2-green.svg)](https://mods.paradoxplaza.com/mods/171051/Windows)
+[![Version](https://img.shields.io/badge/Version-1.2.0-green.svg)](https://mods.paradoxplaza.com/mods/171051/Windows)
 [![License: All Rights Reserved](https://img.shields.io/badge/License-All%20Rights%20Reserved-red.svg)](LICENSE.md)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-kl09joker-yellow.svg)](https://buymeacoffee.com/kl09joker)
 
@@ -16,21 +16,25 @@
 
 Open **Options → Mod Settings → Better Industrial Zoning** (from the Main Menu or Pause Menu) to customize how zones appear in **Zones → Industrial** live without restarting or breaking existing city blocks:
 
-- **Manufacturing Zones**: Choose `Hidden`, `General Only`, `By Category (Sectors)`, or `Specific Items (1 by 1)`.
+- **Manufacturing Zones**: Choose `Hidden`, `General Only`, `Light & Heavy Manufacturing`, `By Category (Sectors)`, or `Specific Items (1 by 1)`.
 - **Warehouse Zones**: Independently choose `Hidden`, `General Only`, `By Category (Sectors)`, or `Specific Items (1 by 1)` — so you can mix them freely (for example, Manufacturing set to *1 by 1* and Warehouses set to *By Category*).
-- **Include General Brushes in Category / Item Modes**: Keep the general *Industrial (Manufacturing)* and *Industrial (Warehouses)* brushes visible alongside Category or Specific Items views.
+- **Include General Brushes in Other Modes**: Keep the general *Industrial (Manufacturing)* and *Industrial (Warehouses)* brushes visible alongside Light & Heavy, Category, or Specific Items views.
+- **Include Light & Heavy Manufacturing**: Keep the *Light Manufacturing* and *Heavy Manufacturing* brushes visible in General, Category, and Specific Items modes too.
+- **Light Manufacturing Pollution**: Choose ground, air, and noise pollution output for Light Manufacturing buildings (`Default (Vanilla)`, `Low` *(default)*, or `Zero`).
 - **Disable Ground Pollution on Warehouses**: Optionally set ground pollution output to zero for all warehouse buildings (both existing and newly built; existing soil pollution fades out over time).
 - **Warehouse Air Pollution**: Independently set warehouse air pollution to `Default (Vanilla)`, `Low`, or `Zero`.
 - **Warehouse Noise Pollution**: Independently set warehouse noise pollution to `Default (Vanilla)`, `Low`, or `Zero`.
 
 ---
 
-## Zones Added (58 Total Prefab Brushes)
+## Zones Added (60 Total Prefab Brushes)
 
-### General Brushes (2)
+### General & Light/Heavy Brushes (4)
 | Zone | Icon | What Spawns & Operates Here |
 | :--- | :--- | :--- |
 | **Industrial (Manufacturing)** | Orange Factory | Manufacturing factories only (excludes warehouses and storage facilities). |
+| **Light Manufacturing** | Teal Workshop (No Chimneys) | Chimney-free factories with reduced pollution for *Food, Convenience Food, Beverages, Meals, Textiles, Furniture, Pharmaceuticals,* and *Electronics*. |
+| **Heavy Manufacturing** | Rust Smokestack Factory | Smokestack factories for *Timber, Paper, Petrochemicals, Chemicals, Plastics, Minerals, Concrete, Steel, Metals, Machinery,* and *Vehicles*. |
 | **Industrial (Warehouses)** | Blue Warehouse | Warehouses and freight storage facilities only (excludes manufacturing factories). |
 
 ### Category Brushes (8)

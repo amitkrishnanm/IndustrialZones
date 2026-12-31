@@ -12,6 +12,13 @@ namespace IndustrialZones
         Item
     }
 
+    internal enum ManufacturingBuildingFilter
+    {
+        Any,
+        LightNoChimney,
+        HeavyChimneyOnly
+    }
+
     internal sealed class ZoneDefinition
     {
         public string PrefabName { get; }
@@ -23,6 +30,7 @@ namespace IndustrialZones
         public int PriorityOffset { get; }
         public bool IsWarehouseOnly { get; }
         public ZoneTier Tier { get; }
+        public ManufacturingBuildingFilter BuildingFilter { get; }
         public ResourceInEditor[] AllowedResources { get; }
         public Resource AllowedMask { get; }
 
@@ -36,7 +44,8 @@ namespace IndustrialZones
             int priorityOffset,
             bool isWarehouseOnly,
             ZoneTier tier,
-            ResourceInEditor[] allowedResources)
+            ResourceInEditor[] allowedResources,
+            ManufacturingBuildingFilter buildingFilter = ManufacturingBuildingFilter.Any)
         {
             PrefabName = prefabName;
             DisplayName = displayName;
@@ -47,6 +56,7 @@ namespace IndustrialZones
             PriorityOffset = priorityOffset;
             IsWarehouseOnly = isWarehouseOnly;
             Tier = tier;
+            BuildingFilter = buildingFilter;
             AllowedResources = allowedResources;
             AllowedMask = ComputeMask(allowedResources);
         }
@@ -95,6 +105,33 @@ namespace IndustrialZones
             ResourceInEditor.Pharmaceuticals,
             ResourceInEditor.Plastics,
             ResourceInEditor.Electronics,
+            ResourceInEditor.Minerals,
+            ResourceInEditor.Concrete,
+            ResourceInEditor.Steel,
+            ResourceInEditor.Metals,
+            ResourceInEditor.Machinery,
+            ResourceInEditor.Vehicles,
+        };
+
+        public static readonly ResourceInEditor[] LightManufacturingResources =
+        {
+            ResourceInEditor.Food,
+            ResourceInEditor.ConvenienceFood,
+            ResourceInEditor.Beverages,
+            ResourceInEditor.Meals,
+            ResourceInEditor.Textiles,
+            ResourceInEditor.Furniture,
+            ResourceInEditor.Pharmaceuticals,
+            ResourceInEditor.Electronics,
+        };
+
+        public static readonly ResourceInEditor[] HeavyManufacturingResources =
+        {
+            ResourceInEditor.Timber,
+            ResourceInEditor.Paper,
+            ResourceInEditor.Petrochemicals,
+            ResourceInEditor.Chemicals,
+            ResourceInEditor.Plastics,
             ResourceInEditor.Minerals,
             ResourceInEditor.Concrete,
             ResourceInEditor.Steel,
@@ -220,7 +257,7 @@ namespace IndustrialZones
 
         private static ZoneDefinition[] BuildDefinitions()
         {
-            var list = new List<ZoneDefinition>(58)
+            var list = new List<ZoneDefinition>(60)
             {
                 // Indices 0..9 preserve SectorIds 1..10 for save compatibility
                 new ZoneDefinition(
@@ -382,6 +419,33 @@ namespace IndustrialZones
                     allowedResources: new[] { res }));
             }
 
+            // SectorIds 59..60: Light & Heavy Manufacturing (appended to preserve SectorIds 1..58 for save compatibility)
+            list.Add(new ZoneDefinition(
+                prefabName: "IndustrialZones_LightManufacturing",
+                displayName: "Light Manufacturing",
+                description: "Zones clean, low-pollution light manufacturing factories without chimneys (Food, Convenience Food, Beverages, Meals, Textiles, Furniture, Pharmaceuticals, and Electronics).",
+                iconFileName: "LightManufacturing.svg",
+                fillColor: new Color(0.16f, 0.56f, 0.49f, 0.65f),
+                edgeColor: new Color(0.56f, 0.90f, 0.84f, 0.90f),
+                priorityOffset: 15,
+                isWarehouseOnly: false,
+                tier: ZoneTier.General,
+                allowedResources: LightManufacturingResources,
+                buildingFilter: ManufacturingBuildingFilter.LightNoChimney));
+
+            list.Add(new ZoneDefinition(
+                prefabName: "IndustrialZones_HeavyManufacturing",
+                displayName: "Heavy Manufacturing",
+                description: "Zones heavy smokestack manufacturing factories (Timber, Paper, Petrochemicals, Chemicals, Plastics, Minerals, Concrete, Steel, Metals, Machinery, and Vehicles).",
+                iconFileName: "HeavyManufacturing.svg",
+                fillColor: new Color(0.66f, 0.24f, 0.09f, 0.65f),
+                edgeColor: new Color(0.96f, 0.64f, 0.47f, 0.90f),
+                priorityOffset: 18,
+                isWarehouseOnly: false,
+                tier: ZoneTier.General,
+                allowedResources: HeavyManufacturingResources,
+                buildingFilter: ManufacturingBuildingFilter.HeavyChimneyOnly));
+
             return list.ToArray();
         }
 
@@ -440,20 +504,46 @@ namespace IndustrialZones
                 return def.Tier != ZoneTier.Item;
             }
 
-            ZoneGroupDisplayMode mode = def.IsWarehouseOnly
-                ? settings.WarehouseMode
-                : settings.ManufacturingMode;
-
-            switch (mode)
+            if (def.IsWarehouseOnly)
             {
-                case ZoneGroupDisplayMode.Hidden:
-                    return false;
-                case ZoneGroupDisplayMode.GeneralOnly:
+                switch (settings.WarehouseMode)
+                {
+                    case ZoneGroupDisplayMode.Hidden:
+                        return false;
+                    case ZoneGroupDisplayMode.GeneralOnly:
+                        return def.Tier == ZoneTier.General;
+                    case ZoneGroupDisplayMode.ByCategory:
+                        return def.Tier == ZoneTier.Category ||
+                               (def.Tier == ZoneTier.General && settings.IncludeGeneralBrushes);
+                    case ZoneGroupDisplayMode.ByItem:
+                        return def.Tier == ZoneTier.Item ||
+                               (def.Tier == ZoneTier.General && settings.IncludeGeneralBrushes);
+                    default:
+                        return def.Tier != ZoneTier.Item;
+                }
+            }
+
+            ManufacturingDisplayMode mfgMode = settings.ManufacturingMode;
+            if (mfgMode == ManufacturingDisplayMode.Hidden)
+            {
+                return false;
+            }
+
+            if (def.BuildingFilter != ManufacturingBuildingFilter.Any)
+            {
+                return mfgMode == ManufacturingDisplayMode.LightAndHeavy || settings.IncludeLightHeavyManufacturing;
+            }
+
+            switch (mfgMode)
+            {
+                case ManufacturingDisplayMode.GeneralOnly:
                     return def.Tier == ZoneTier.General;
-                case ZoneGroupDisplayMode.ByCategory:
+                case ManufacturingDisplayMode.LightAndHeavy:
+                    return def.Tier == ZoneTier.General && settings.IncludeGeneralBrushes;
+                case ManufacturingDisplayMode.ByCategory:
                     return def.Tier == ZoneTier.Category ||
                            (def.Tier == ZoneTier.General && settings.IncludeGeneralBrushes);
-                case ZoneGroupDisplayMode.ByItem:
+                case ManufacturingDisplayMode.ByItem:
                     return def.Tier == ZoneTier.Item ||
                            (def.Tier == ZoneTier.General && settings.IncludeGeneralBrushes);
                 default:

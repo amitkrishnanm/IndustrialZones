@@ -47,20 +47,30 @@ namespace IndustrialZones
 
                 [setting.GetOptionLabelLocaleID(nameof(Setting.ManufacturingMode))] = "Manufacturing Zones",
                 [setting.GetOptionDescLocaleID(nameof(Setting.ManufacturingMode))] =
-                    "Choose how Manufacturing brushes appear in the Industrial zoning toolbar: Hidden, General Only, By Category, or Specific Items (1 by 1). Can be mixed independently with Warehouse Zones.",
+                    "Choose how Manufacturing brushes appear in the Industrial zoning toolbar: Hidden, General Only, Light & Heavy Manufacturing, By Category, or Specific Items (1 by 1). Can be mixed independently with Warehouse Zones.",
 
                 [setting.GetOptionLabelLocaleID(nameof(Setting.WarehouseMode))] = "Warehouse Zones",
                 [setting.GetOptionDescLocaleID(nameof(Setting.WarehouseMode))] =
                     "Choose how Warehouse / storage brushes appear in the Industrial zoning toolbar: Hidden, General Only, By Category, or Specific Items (1 by 1). Can be mixed independently with Manufacturing Zones.",
+
+                [setting.GetEnumValueLocaleID(ManufacturingDisplayMode.Hidden)] = "Hidden",
+                [setting.GetEnumValueLocaleID(ManufacturingDisplayMode.GeneralOnly)] = "General Only",
+                [setting.GetEnumValueLocaleID(ManufacturingDisplayMode.LightAndHeavy)] = "Light & Heavy Manufacturing",
+                [setting.GetEnumValueLocaleID(ManufacturingDisplayMode.ByCategory)] = "By Category (Sectors)",
+                [setting.GetEnumValueLocaleID(ManufacturingDisplayMode.ByItem)] = "Specific Items (1 by 1)",
 
                 [setting.GetEnumValueLocaleID(ZoneGroupDisplayMode.Hidden)] = "Hidden",
                 [setting.GetEnumValueLocaleID(ZoneGroupDisplayMode.GeneralOnly)] = "General Only",
                 [setting.GetEnumValueLocaleID(ZoneGroupDisplayMode.ByCategory)] = "By Category (Sectors)",
                 [setting.GetEnumValueLocaleID(ZoneGroupDisplayMode.ByItem)] = "Specific Items (1 by 1)",
 
-                [setting.GetOptionLabelLocaleID(nameof(Setting.IncludeGeneralBrushes))] = "Include General Brushes in Category / Item Modes",
+                [setting.GetOptionLabelLocaleID(nameof(Setting.IncludeGeneralBrushes))] = "Include General Brushes in Other Modes",
                 [setting.GetOptionDescLocaleID(nameof(Setting.IncludeGeneralBrushes))] =
-                    "When Manufacturing or Warehouse Zones is set to By Category or Specific Items (1 by 1), also keep its general brush visible.",
+                    "When Manufacturing or Warehouse Zones is set to Light & Heavy, By Category, or Specific Items (1 by 1), also keep the generic Industrial (Manufacturing) / Industrial (Warehouses) brush visible.",
+
+                [setting.GetOptionLabelLocaleID(nameof(Setting.IncludeLightHeavyManufacturing))] = "Include Light & Heavy Manufacturing",
+                [setting.GetOptionDescLocaleID(nameof(Setting.IncludeLightHeavyManufacturing))] =
+                    "Keep Light Manufacturing (chimney-free, low pollution, clean goods) and Heavy Manufacturing (smokestack, heavy/chemical goods) visible in General, By Category, and Specific Items modes.",
 
                 [setting.GetOptionLabelLocaleID(nameof(Setting.DisableWarehouseGroundPollution))] = "Disable Ground Pollution on Warehouses",
                 [setting.GetOptionDescLocaleID(nameof(Setting.DisableWarehouseGroundPollution))] =
@@ -73,6 +83,10 @@ namespace IndustrialZones
                 [setting.GetOptionLabelLocaleID(nameof(Setting.WarehouseNoisePollution))] = "Warehouse Noise Pollution",
                 [setting.GetOptionDescLocaleID(nameof(Setting.WarehouseNoisePollution))] =
                     "Choose noise pollution output for all warehouse buildings (both existing and newly built): Default (Vanilla), Low, or Zero.",
+
+                [setting.GetOptionLabelLocaleID(nameof(Setting.LightManufacturingPollution))] = "Light Manufacturing Pollution",
+                [setting.GetOptionDescLocaleID(nameof(Setting.LightManufacturingPollution))] =
+                    "Choose ground, air, and noise pollution output for Light Manufacturing buildings: Default (Vanilla), Low (kept within the Low pollution band), or Zero (no pollution).",
 
                 [setting.GetEnumValueLocaleID(WarehousePollutionLevel.Default)] = "Default (Vanilla)",
                 [setting.GetEnumValueLocaleID(WarehousePollutionLevel.Low)] = "Low",

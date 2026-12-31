@@ -2,7 +2,7 @@
 
 	<PropertyGroup>
 		<Configurations>Debug;Release</Configurations>
-		<Version>1.1.2</Version>
+		<Version>1.2.0</Version>
 		<TargetFramework>net48</TargetFramework>
 		<NoStdLib>true</NoStdLib>
 		<PublishConfigurationPath>Properties\PublishConfiguration.xml</PublishConfigurationPath>
@@ -42,6 +42,9 @@
 			<Private>false</Private>
 		</Reference>
 		<Reference Include="Colossal.UI">
+			<Private>false</Private>
+		</Reference>
+		<Reference Include="Colossal.UI.Binding">
 			<Private>false</Private>
 		</Reference>
 		<Reference Include="Colossal.Mathematics">

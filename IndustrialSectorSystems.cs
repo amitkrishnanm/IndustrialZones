@@ -307,7 +307,55 @@ namespace IndustrialZones
             return bestSector;
         }
 
-        public static bool IsBuildingCompatible(EntityManager em, Entity prefab, ZoneDefinition def)
+        private static readonly Dictionary<Entity, bool> s_HasChimneyCache = new Dictionary<Entity, bool>();
+        private static readonly Dictionary<Entity, bool> s_ChimneySubObjectPrefabCache = new Dictionary<Entity, bool>();
+
+        public static void ClearPrefabCaches()
+        {
+            s_HasChimneyCache.Clear();
+            s_ChimneySubObjectPrefabCache.Clear();
+        }
+
+        public static bool HasChimneySubObject(EntityManager em, PrefabSystem prefabSystem, Entity prefab)
+        {
+            if (s_HasChimneyCache.TryGetValue(prefab, out bool cached))
+            {
+                return cached;
+            }
+
+            bool hasChimney = false;
+            if (em.HasBuffer<Game.Prefabs.SubObject>(prefab))
+            {
+                DynamicBuffer<Game.Prefabs.SubObject> subObjs = em.GetBuffer<Game.Prefabs.SubObject>(prefab, true);
+                for (int i = 0; i < subObjs.Length; i++)
+                {
+                    Entity subPrefab = subObjs[i].m_Prefab;
+                    if (subPrefab == Entity.Null)
+                    {
+                        continue;
+                    }
+
+                    if (!s_ChimneySubObjectPrefabCache.TryGetValue(subPrefab, out bool isChimneySub))
+                    {
+                        string subName = prefabSystem != null ? prefabSystem.GetPrefabName(subPrefab) : null;
+                        isChimneySub = !string.IsNullOrEmpty(subName) &&
+                                       subName.IndexOf("Chimney", StringComparison.OrdinalIgnoreCase) >= 0;
+                        s_ChimneySubObjectPrefabCache[subPrefab] = isChimneySub;
+                    }
+
+                    if (isChimneySub)
+                    {
+                        hasChimney = true;
+                        break;
+                    }
+                }
+            }
+
+            s_HasChimneyCache[prefab] = hasChimney;
+            return hasChimney;
+        }
+
+        public static bool IsResourceAndTypeCompatible(EntityManager em, Entity prefab, ZoneDefinition def)
         {
             bool isWarehouse = em.HasComponent<WarehouseData>(prefab);
             if (!em.HasComponent<BuildingPropertyData>(prefab))
@@ -327,6 +375,25 @@ namespace IndustrialZones
             }
 
             return (bProp.m_AllowedManufactured & def.AllowedMask) != Resource.NoResource;
+        }
+
+        public static bool MatchesBuildingFilter(EntityManager em, PrefabSystem prefabSystem, Entity prefab, ZoneDefinition def)
+        {
+            switch (def.BuildingFilter)
+            {
+                case ManufacturingBuildingFilter.LightNoChimney:
+                    return !HasChimneySubObject(em, prefabSystem, prefab);
+                case ManufacturingBuildingFilter.HeavyChimneyOnly:
+                    return HasChimneySubObject(em, prefabSystem, prefab);
+                default:
+                    return true;
+            }
+        }
+
+        public static bool IsBuildingCompatible(EntityManager em, PrefabSystem prefabSystem, Entity prefab, ZoneDefinition def)
+        {
+            return IsResourceAndTypeCompatible(em, prefab, def) &&
+                   MatchesBuildingFilter(em, prefabSystem, prefab, def);
         }
 
         public static EntityQueryDesc GetIndustrialPrefabQueryDesc()
@@ -355,6 +422,7 @@ namespace IndustrialZones
 
         public static bool TryPickReplacementPrefab(
             EntityManager em,
+            PrefabSystem prefabSystem,
             EntityQuery industrialPrefabQuery,
             Entity vanillaZone,
             Entity origPrefab,
@@ -372,6 +440,61 @@ namespace IndustrialZones
             List<(Entity Prefab, BuildingData BData, int Score)> candidates =
                 new List<(Entity, BuildingData, int)>();
 
+            CollectCompatibleCandidates(em, prefabSystem, allPrefabs, vanillaZone, origPrefab, origBData, origSpawnData, def, strictFilter: true, candidates);
+
+            if (candidates.Count == 0 && def.BuildingFilter != ManufacturingBuildingFilter.Any)
+            {
+                // If no strict chimney/no-chimney prefab exists for this footprint (e.g. 2x2 Heavy),
+                // keep origPrefab if it already satisfies resource & warehouse constraints.
+                if (origPrefab != Entity.Null && IsResourceAndTypeCompatible(em, origPrefab, def))
+                {
+                    return false;
+                }
+
+                CollectCompatibleCandidates(em, prefabSystem, allPrefabs, vanillaZone, origPrefab, origBData, origSpawnData, def, strictFilter: false, candidates);
+            }
+
+            if (candidates.Count == 0)
+            {
+                return false;
+            }
+
+            int bestScore = int.MinValue;
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                if (candidates[i].Score > bestScore)
+                {
+                    bestScore = candidates[i].Score;
+                }
+            }
+
+            List<(Entity Prefab, BuildingData BData)> topTier = new List<(Entity, BuildingData)>();
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                if (candidates[i].Score == bestScore)
+                {
+                    topTier.Add((candidates[i].Prefab, candidates[i].BData));
+                }
+            }
+
+            int pickIdx = (int)(pickSeed % (uint)topTier.Count);
+            pickedPrefab = topTier[pickIdx].Prefab;
+            pickedBData = topTier[pickIdx].BData;
+            return true;
+        }
+
+        private static void CollectCompatibleCandidates(
+            EntityManager em,
+            PrefabSystem prefabSystem,
+            NativeArray<Entity> allPrefabs,
+            Entity vanillaZone,
+            Entity origPrefab,
+            BuildingData origBData,
+            SpawnableBuildingData origSpawnData,
+            ZoneDefinition def,
+            bool strictFilter,
+            List<(Entity Prefab, BuildingData BData, int Score)> candidates)
+        {
             const Game.Prefabs.BuildingFlags cornerMask =
                 Game.Prefabs.BuildingFlags.LeftAccess | Game.Prefabs.BuildingFlags.RightAccess | Game.Prefabs.BuildingFlags.BackAccess;
             Game.Prefabs.BuildingFlags origAccess = origBData.m_Flags & cornerMask;
@@ -390,7 +513,10 @@ namespace IndustrialZones
                     continue;
                 }
 
-                if (!IsBuildingCompatible(em, p, def))
+                bool compatible = strictFilter
+                    ? IsBuildingCompatible(em, prefabSystem, p, def)
+                    : IsResourceAndTypeCompatible(em, p, def);
+                if (!compatible)
                 {
                     continue;
                 }
@@ -428,34 +554,6 @@ namespace IndustrialZones
 
                 candidates.Add((p, bd, score));
             }
-
-            if (candidates.Count == 0)
-            {
-                return false;
-            }
-
-            int bestScore = int.MinValue;
-            for (int i = 0; i < candidates.Count; i++)
-            {
-                if (candidates[i].Score > bestScore)
-                {
-                    bestScore = candidates[i].Score;
-                }
-            }
-
-            List<(Entity Prefab, BuildingData BData)> topTier = new List<(Entity, BuildingData)>();
-            for (int i = 0; i < candidates.Count; i++)
-            {
-                if (candidates[i].Score == bestScore)
-                {
-                    topTier.Add((candidates[i].Prefab, candidates[i].BData));
-                }
-            }
-
-            int pickIdx = (int)(pickSeed % (uint)topTier.Count);
-            pickedPrefab = topTier[pickIdx].Prefab;
-            pickedBData = topTier[pickIdx].BData;
-            return true;
         }
 
         public static Transform AdjustReplacementTransform(Transform transform, int2 origLotSize, int2 repLotSize)
@@ -479,6 +577,7 @@ namespace IndustrialZones
     {
         private EntityArchetype _definitionArchetype;
         private IndustrialZoneRegistrationSystem _regSystem;
+        private PrefabSystem _prefabSystem;
         private Game.Zones.SearchSystem _zoneSearchSystem;
         private CityConfigurationSystem _cityConfigSystem;
         private TerrainSystem _terrainSystem;
@@ -497,6 +596,7 @@ namespace IndustrialZones
                 ComponentType.ReadWrite<Updated>(),
                 ComponentType.ReadWrite<Deleted>());
             _regSystem = World.GetOrCreateSystemManaged<IndustrialZoneRegistrationSystem>();
+            _prefabSystem = World.GetOrCreateSystemManaged<PrefabSystem>();
             _zoneSearchSystem = World.GetOrCreateSystemManaged<Game.Zones.SearchSystem>();
             _cityConfigSystem = World.GetOrCreateSystemManaged<CityConfigurationSystem>();
             _terrainSystem = World.GetOrCreateSystemManaged<TerrainSystem>();
@@ -625,7 +725,7 @@ namespace IndustrialZones
                     continue;
                 }
 
-                if (IndustrialSectorHelpers.IsBuildingCompatible(EntityManager, origPrefab, def))
+                if (IndustrialSectorHelpers.IsBuildingCompatible(EntityManager, _prefabSystem, origPrefab, def))
                 {
                     continue;
                 }
@@ -633,6 +733,7 @@ namespace IndustrialZones
                 _spawnCounter++;
                 if (IndustrialSectorHelpers.TryPickReplacementPrefab(
                         EntityManager,
+                        _prefabSystem,
                         _industrialPrefabQuery,
                         _regSystem.VanillaIndustrialZoneEntity,
                         origPrefab,
@@ -1023,6 +1124,7 @@ namespace IndustrialZones
     public partial class IndustrialBuildingCheckSystem : GameSystemBase
     {
         private IndustrialZoneRegistrationSystem _regSystem;
+        private PrefabSystem _prefabSystem;
         private Game.Zones.SearchSystem _zoneSearchSystem;
         private EntityQuery _createdBuildingQuery;
         private EntityQuery _industrialPrefabQuery;
@@ -1031,7 +1133,9 @@ namespace IndustrialZones
         protected override void OnCreate()
         {
             base.OnCreate();
+            IndustrialSectorHelpers.ClearPrefabCaches();
             _regSystem = World.GetOrCreateSystemManaged<IndustrialZoneRegistrationSystem>();
+            _prefabSystem = World.GetOrCreateSystemManaged<PrefabSystem>();
             _zoneSearchSystem = World.GetOrCreateSystemManaged<Game.Zones.SearchSystem>();
             _createdBuildingQuery = GetEntityQuery(new EntityQueryDesc
             {
@@ -1107,7 +1211,7 @@ namespace IndustrialZones
                     continue;
                 }
 
-                if (IndustrialSectorHelpers.IsBuildingCompatible(EntityManager, prefab, def))
+                if (IndustrialSectorHelpers.IsBuildingCompatible(EntityManager, _prefabSystem, prefab, def))
                 {
                     if (!EntityManager.HasComponent<IndustrialBuildingSector>(building))
                     {
@@ -1119,6 +1223,7 @@ namespace IndustrialZones
                 _spawnCounter++;
                 if (IndustrialSectorHelpers.TryPickReplacementPrefab(
                         EntityManager,
+                        _prefabSystem,
                         _industrialPrefabQuery,
                         _regSystem.VanillaIndustrialZoneEntity,
                         prefab,
@@ -1138,6 +1243,13 @@ namespace IndustrialZones
                         Transform = repTransform,
                         RandomSeed = (int)(building.Index + _spawnCounter * 7919)
                     });
+                }
+                else if (IndustrialSectorHelpers.IsResourceAndTypeCompatible(EntityManager, prefab, def))
+                {
+                    if (!EntityManager.HasComponent<IndustrialBuildingSector>(building))
+                    {
+                        EntityManager.AddComponentData(building, new IndustrialBuildingSector { m_SectorId = sectorId });
+                    }
                 }
             }
         }
